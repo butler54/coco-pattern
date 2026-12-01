@@ -44,7 +44,7 @@ spec:
             - -c
             - >
               curl -sf http://127.0.0.1:8006/cdh/resource/{{ .Values.resourcePath }}
-              -o /var/www/html/secret.txt && cat /var/www/html/secret.txt
+              -o /var/www/html/secret.txt
           volumeMounts:
             - name: shared-volume
               mountPath: /var/www/html

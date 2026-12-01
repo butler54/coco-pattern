@@ -11,6 +11,10 @@
 # the endpoint and the readiness check), and $XDG_RUNTIME_DIR on tmpfs — the
 # Operator Verifier keeps the Share payload there and refuses a disk.
 set -euo pipefail
+# The Share payload the Operator Verifier leaves behind — when XDG_RUNTIME_DIR
+# has to fall back to /dev/shm — and anything else written here is the
+# operators' material: owner-only from creation.
+umask 077
 
 STATE=${STATE:-$HOME/trustee-bootstrap-poc}
 TB=${TB:-$STATE/bin/trustee-bootstrap}
@@ -66,9 +70,50 @@ until "$TB" status --endpoint "$ENDPOINT" >/dev/null 2>&1; do
 done
 
 log "helper status before"
-"$TB" status --endpoint "$ENDPOINT"
+STATUS_JSON=$STATE/helper-status.json
+"$TB" status --endpoint "$ENDPOINT" >"$STATUS_JSON" 2>/dev/null ||
+    die "could not read the helper's status from $ENDPOINT"
+cat "$STATUS_JSON"
+
+# A partial unlock is normal (one operator approves, the next run is a minute
+# later) and the CLI refuses an index it has already accepted in this boot, so
+# read the accepted indices once and skip those operators instead of failing on
+# them. Any operator not listed still builds a policy and approves.
+ALREADY_ACCEPTED=$(python3 - "$STATUS_JSON" <<'PY'
+import json, sys
+try:
+    status = json.load(open(sys.argv[1]))
+except Exception:
+    # A status we cannot parse means nothing to resume from: approve every
+    # operator, which is what this script did before it could resume at all.
+    sys.exit(0)
+accepted = status.get("accepted") or []
+print(" ".join(str(a["index"] if isinstance(a, dict) else a) for a in accepted))
+PY
+)
+if [ -n "$ALREADY_ACCEPTED" ]; then
+    log "indices already accepted this boot: $ALREADY_ACCEPTED"
+fi
 
 for operator in ${OPERATORS//,/ }; do
+    # The index is what the helper counts, so it is what the skip list names.
+    # A share whose index cannot be read is approved as before.
+    index=$(python3 - "$STATE/ceremony/$operator.share" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1]))["index"])
+except Exception:
+    print("")
+PY
+)
+    if [ -n "$index" ]; then
+        case " $ALREADY_ACCEPTED " in
+            *" $index "*)
+                log "operator $operator: index $index already accepted this boot, skipping"
+                continue
+                ;;
+        esac
+    fi
     log "operator $operator: build policy"
     "$TB" policy build \
         --init-data "$STATE/cvm-init.toml" \
@@ -99,9 +144,15 @@ oc wait --for=condition=Available deployment/trustee-bootstrap-cvm -n "$NS_TRUST
 log "hello-bootstrap"
 ROUTE=$(oc get route hello-bootstrap -n "$NS_WORK" -o jsonpath='{.spec.host}' 2>/dev/null || true)
 if [ -n "$ROUTE" ]; then
-    printf 'secret served by the workload: '
-    curl -s "http://$ROUTE/secret.txt"
-    echo
+    # The body is the secret: report only that it was served, and let the
+    # operator fetch the value into their own hands if they need it.
+    body=$(mktemp)
+    result=$(curl -s -o "$body" -w '%{http_code} %{size_download}' "http://$ROUTE/secret.txt" || true)
+    rm -f "$body"
+    # curl prints nothing at all when it cannot connect.
+    result=${result:-000 0}
+    printf 'workload route: HTTP %s, %s bytes; the body is the secret and is not printed here (fetch it yourself if you need it: curl -s http://%s/secret.txt)\n' \
+        "${result% *}" "${result#* }" "$ROUTE"
 else
     printf 'workload not deployed yet: '
     oc get deployment hello-bootstrap -n "$NS_WORK" >/dev/null 2>&1 && echo "deployment exists, route missing" || echo "waiting for the hello-bootstrap Application"

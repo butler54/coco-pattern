@@ -49,9 +49,17 @@ extensions := []
 # match are a Rego conflict, and the AS fails the whole appraisal with
 # "rule conflicts with the following rule" instead of picking one.
 #
-# A real Intel TDX quote whose TD matches the reference value, fully patched;
-# otherwise the pattern's fallback (real TDX, known advisories, collateral
-# present, which is this lab's state).
+# Exactly two TCB statuses are accepted, and only alongside a real Intel TDX
+# quote whose TD matches the reference value and fresh collateral:
+#
+#   tier 2 (affirming)  — tcb_status == "UpToDate", fully patched
+#   tier 3 (warning)    — tcb_status == "OutOfDate", known advisories, which is
+#                         this lab's state
+#
+# Every other status — "Revoked", "ConfigNeeded", anything unrecognised — falls
+# through both rules and stays at the default 97, i.e. denied. The fallback
+# therefore degrades to a warning for advisory lag only; it can never affirm a
+# revoked or misconfigured platform.
 hardware := 2 if {
 	input["tdx"].quote.header.tee_type == "81000000"
 	input["tdx"].quote.header.vendor_id == "939a7233f79c4ca9940a0db3957f0607"
@@ -62,6 +70,7 @@ hardware := 2 if {
 	input["tdx"].quote.header.tee_type == "81000000"
 	input["tdx"].quote.header.vendor_id == "939a7233f79c4ca9940a0db3957f0607"
 	input["tdx"].quote.body.mr_td in query_reference_value("mr_td")
+	input["tdx"].tcb_status == "OutOfDate"
 	input["tdx"].collateral_expiration_status == "0"
 }
 

@@ -16,7 +16,9 @@
 #   D. the out-of-band ConfigMaps are the only ones created, in the right
 #      namespaces, and the secret value never reaches stdout;
 #   E. re-running is idempotent, and changing an input without RESEAL=1 fails
-#      loudly instead of sealing a bundle that binds a stale digest.
+#      loudly instead of sealing a bundle that binds a stale digest;
+#   F. the state is owner-only, a changed RESOURCE replaces the old one rather
+#      than joining it, and PURGE_PLAINTEXT=1 destroys the plaintext tree.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -201,6 +203,9 @@ cmp -s "$REPO/scripts/trustee-bootstrap-poc/as-policy.rego" \
 verdict "AS policy sealed verbatim" $?
 grep -q 'collateral_service' "$STATE/tree/kbs.toml"
 verdict "TDX collateral source stated in kbs.toml" $?
+grep -q 'tcb_status == "OutOfDate"' \
+    "$STATE/tree/storage/attestation_service_policy/default_cpu.rego"
+verdict "AS policy guards tcb_status explicitly" $?
 
 # C. reference values -------------------------------------------------------
 python3 - "$STATE/reference-values.json" "$STATE/tree/storage/reference_value" <<'PY'
@@ -233,6 +238,12 @@ esac
 grep -q 'ceremonyManifestSha256: "[0-9a-f]\{64\}"' "$VALUES"
 verdict "manifest digest pinned in the chart values" $?
 if [ -s "$STATE/cargo/bundle.age" ]; then ok "bundle written"; else bad "no bundle"; fi
+
+# D2. the state is owner-only ----------------------------------------------
+state_mode=$(stat -c '%a' "$STATE")
+work_mode=$(stat -c '%a' "$STATE/work-init.toml")
+if [ "$state_mode" = 700 ]; then ok "the state directory is 0700"; else bad "the state directory is $state_mode, want 700"; fi
+if [ "$work_mode" = 600 ]; then ok "work-init.toml is 0600"; else bad "work-init.toml is $work_mode, want 600"; fi
 
 # E. idempotency and drift --------------------------------------------------
 before=$(sha256sum "$STATE/cargo/bundle.age" | cut -d' ' -f1)
@@ -269,6 +280,37 @@ if grep -q 'bearer_jwt' "$STATE/tree/kbs.toml"; then
 else
     ok "DenyAll tree carries no admin authentication block"
 fi
+
+# H. a changed RESOURCE replaces the old one --------------------------------
+RESOURCE=other/run/bootstrap RESEAL=1 "$SCRIPT" >/dev/null 2>&1
+verdict "changing RESOURCE re-seals" $?
+resources=$(find "$STATE/tree/storage/repository" -type f | wc -l)
+if [ "$resources" -eq 1 ]; then
+    ok "the tree carries exactly one resource"
+else
+    bad "the tree carries $resources resources, want 1"
+fi
+if [ -f "$STATE/tree/storage/repository/other\\x2Frun\\x2Fbootstrap" ]; then
+    ok "the current resource is the one sealed"
+else
+    bad "the sealed resource is not the current one"
+fi
+
+# I. PURGE_PLAINTEXT destroys the plaintext tree ----------------------------
+PURGE_PLAINTEXT=1 RESEAL=1 "$SCRIPT" >"$TMP/purge.log" 2>&1
+verdict "PURGE_PLAINTEXT=1 seals and exits 0" $?
+if [ -e "$STATE/tree" ]; then
+    bad "the plaintext tree survived PURGE_PLAINTEXT=1"
+else
+    ok "PURGE_PLAINTEXT=1 removed the plaintext tree"
+fi
+if [ -s "$STATE/cargo/bundle.age" ]; then
+    ok "the sealed bundle survives the purge"
+else
+    bad "no bundle after the purge"
+fi
+grep -q "purged: $STATE/tree" "$TMP/purge.log"
+verdict "the purge names what it removed" $?
 
 echo
 if [ "$fail" -ne 0 ]; then

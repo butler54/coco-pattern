@@ -20,6 +20,10 @@
 # Requires: trustee-bootstrap (see scripts/trustee-bootstrap-poc/README.md), oc (logged in), openssl,
 # python3, gzip, base64.
 set -euo pipefail
+# Everything written here is the operators' material (the shares, Trustee's TLS
+# key, the resource). Owner-only from the moment it is created, so there is no
+# window where another local user can read it.
+umask 077
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 STATE=${STATE:-$HOME/trustee-bootstrap-poc}
@@ -66,6 +70,10 @@ log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing $1"; }
 
+# umask 077 only covers what this run creates: an earlier run, or a state
+# directory made by hand, may already be readable by others.
+tighten_state() { chmod -R go-rwx "$STATE" 2>/dev/null || true; }
+
 preflight() {
     need oc; need openssl; need python3; need gzip; need base64; need sha256sum
     [ -x "$TB" ] || die "no trustee-bootstrap at $TB (build it: see scripts/trustee-bootstrap-poc/README.md)"
@@ -73,6 +81,7 @@ preflight() {
     [ -f "$POLICY" ] || die "no agent policy at $POLICY"
     oc whoami >/dev/null || die "oc is not logged in"
     mkdir -p "$TREE/storage/kbs" "$TREE/storage/repository" "$TREE/storage/reference_value" "$CARGO"
+    tighten_state
 }
 
 # One Key Ceremony per deployment. The shares are the Security Operators'
@@ -355,23 +364,22 @@ EOF
 write_resource() {
     local safe=${RESOURCE//\//\\x2F}
     : "${SECRET_VALUE:?set SECRET_VALUE to the value the workload should receive}"
+    # A bundle must not carry resources from an earlier run.
+    rm -rf "$TREE/storage/repository"
+    mkdir -p "$TREE/storage/repository"
     printf '%s' "$SECRET_VALUE" >"$TREE/storage/repository/$safe"
     log "resource: $RESOURCE ($(stat -c %s "$TREE/storage/repository/$safe") bytes, value not printed)"
 }
 
-# Everything the bundle binds, as one digest: the workload Init-Data (the
-# resource policy carries its digest), the resource, the AS policy and the
-# reference values. Re-sealing with different inputs without telling anyone
-# would leave the CVM releasing a secret to evidence that can never match, so
-# a changed fingerprint is an error unless RESEAL=1.
+# Everything the bundle binds, as one digest, over every file in the tree: the
+# workload Init-Data reaches it through the resource policy, and kbs.toml, the
+# AS policy, the collateral, the reference values and the resource are all
+# files. Anything the bundle carries is therefore part of the fingerprint.
+# Re-sealing with different inputs without telling anyone would leave the CVM
+# releasing a secret to evidence that can never match, so a changed
+# fingerprint is an error unless RESEAL=1.
 tree_fingerprint() {
-    {
-        echo "$WORK_INIT_SHA"
-        sha256sum "$TREE/storage/kbs/resource-policy.rego" \
-            "$TREE/storage/attestation_service_policy/default_cpu.rego" \
-            "$TREE"/storage/repository/* \
-            "$TREE"/storage/reference_value/*
-    } | sha256sum | cut -d' ' -f1
+    find "$TREE" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
 }
 
 seal_bundle() {
@@ -380,6 +388,7 @@ seal_bundle() {
     if [ -f "$CARGO/bundle.age" ] && [ "${RESEAL:-0}" != 1 ]; then
         if [ "$(cat "$CARGO/inputs.sha256" 2>/dev/null)" = "$fingerprint" ]; then
             BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
+            cp "$TREE/tls.crt" "$CARGO/tls.crt"
             log "bundle: reusing $CARGO/bundle.age ($BUNDLE_SHA); RESEAL=1 re-seals"
             return
         fi
@@ -391,6 +400,26 @@ seal_bundle() {
     echo "$fingerprint" >"$CARGO/inputs.sha256"
     log "sealed: sha256 $BUNDLE_SHA ($(stat -c %s "$CARGO/bundle.age") bytes, cap 1048576)"
     cp "$TREE/tls.crt" "$CARGO/tls.crt"
+    # Sealing is the last step that writes into the tree, so tighten once more:
+    # `seal` itself may have left something with the umask it was started with.
+    tighten_state
+    if [ "${PURGE_PLAINTEXT:-0}" = 1 ]; then
+        purge_plaintext
+    fi
+}
+
+# Opt-in, because re-sealing and the negative control both need the tree. Once
+# the bundle exists nothing here is needed again: Trustee's copy of the TLS
+# material is inside the sealed bundle, and `$CARGO/tls.crt` is the public one.
+purge_plaintext() {
+    local f
+    rm -rf "$TREE"
+    log "purged: $TREE (plaintext config, TLS key, resource)"
+    for f in "$STATE"/tls.*; do
+        [ -e "$f" ] || continue
+        rm -f "$f"
+        log "purged: $f"
+    done
 }
 
 # ConfigMaps, not Secrets: both ceremony artifacts are untrusted by design
@@ -418,7 +447,7 @@ publish() {
     [ "$stored" = "$BUNDLE_SHA" ] ||
         die "the cluster stored a different bundle ($stored) than the one sealed ($BUNDLE_SHA)"
     for ns in "$NS_TRUSTEE" "$NS_WORK"; do
-        oc create configmap "$CERT_CM" -n "$ns" --from-file=tls.crt="$TREE/tls.crt" \
+        oc create configmap "$CERT_CM" -n "$ns" --from-file=tls.crt="$CARGO/tls.crt" \
             --dry-run=client -o yaml | oc apply -f -
     done
 

@@ -90,9 +90,13 @@ deployment seal its material before the pattern is installed.
 |---|---|---|
 | `$STATE/ceremony/ceremony.json` | recipient, threshold, share commitments | yes — it is public by design |
 | `$STATE/ceremony/*.share` | one Shamir share per operator, mode 0600 | **no** |
-| `$STATE/tree/` | Trustee's plaintext config, TLS key, resource | **no** — sealed into the bundle, then destroy |
+| `$STATE/tree/` | Trustee's plaintext config, TLS key, resource, mode 0700 | **no** — sealed into the bundle, then destroy |
 | `$STATE/cargo/bundle.age` | the sealed bundle | yes — it is encrypted and untrusted (the helper checks it) |
 | `charts/.../trustee-bootstrap/values.yaml` | the manifest digest | yes — publishing it is the point |
+
+The plaintext tree stays on the sealing machine with mode `0700` and must be
+destroyed once the operator no longer needs to re-seal; `PURGE_PLAINTEXT=1`
+does that automatically after a successful seal.
 
 The ceremony key exists only in the shares: `ceremony split` never writes it.
 

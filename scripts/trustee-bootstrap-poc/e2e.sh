@@ -91,6 +91,7 @@ assert_workload_serves_secret() {
     while [ $SECONDS -lt $deadline ]; do
         host=$(oc get route hello-bootstrap -n "$NS_WORK" -o jsonpath='{.spec.host}' 2>/dev/null || true)
         if [ -n "$host" ]; then
+            # Compared, never echoed: only the length is printed.
             out=$(curl -s -m 30 "http://$host/secret.txt" || true)
             if [ -n "$out" ]; then
                 [ "$out" = "${SECRET_VALUE:-}" ] ||
@@ -104,19 +105,35 @@ assert_workload_serves_secret() {
     die "hello-bootstrap never served the secret; see oc logs -n $NS_WORK deploy/hello-bootstrap"
 }
 
+# ArgoCD deploys from Git, not from this working tree: an unpushed manifest
+# digest means the helper refuses a manifest the cluster serves it. A local
+# commit is not enough — the digest in the remote branch and the one in this
+# working tree must agree. Fail here instead of three waves later.
+assert_pinned_digest_is_pushed() {
+    local values=charts/coco-supported/trustee-bootstrap/values.yaml local_digest remote_digest
+    local extract='s/^ceremonyManifestSha256: *"\([0-9a-f]*\)".*/\1/p'
+    if ! git -C "$REPO_ROOT" diff --quiet -- "$values"; then
+        die "materialise.sh changed the pinned manifest digest: commit and push it, then re-run"
+    fi
+    git -C "$REPO_ROOT" fetch --quiet "$TARGET_ORIGIN" "$TARGET_BRANCH" ||
+        die "could not fetch $TARGET_ORIGIN $TARGET_BRANCH: the digest the cluster will deploy cannot be checked"
+    local_digest=$(sed -n "$extract" "$REPO_ROOT/$values")
+    remote_digest=$(git -C "$REPO_ROOT" show "$TARGET_ORIGIN/$TARGET_BRANCH:$values" 2>/dev/null |
+        sed -n "$extract")
+    [ -n "$remote_digest" ] ||
+        die "no ceremonyManifestSha256 in $TARGET_ORIGIN/$TARGET_BRANCH:$values"
+    [ "$local_digest" = "$remote_digest" ] ||
+        die "the pinned manifest digest is $local_digest here but $remote_digest on $TARGET_ORIGIN/$TARGET_BRANCH: commit and push it, then re-run"
+    log "pinned manifest digest on $TARGET_ORIGIN/$TARGET_BRANCH matches this checkout ($local_digest)"
+}
+
 main() {
     preflight
     log "log file: $LOG"
     {
         log "1/3 materialise the sealed bundle and the out-of-band ConfigMaps"
         "$REPO_ROOT/scripts/trustee-bootstrap-poc/materialise.sh"
-
-        # ArgoCD deploys from Git, not from this working tree: an unpushed
-        # manifest digest means the helper refuses a manifest the cluster
-        # serves it. Fail here instead of three waves later.
-        if ! git -C "$REPO_ROOT" diff --quiet -- charts/coco-supported/trustee-bootstrap/values.yaml; then
-            die "materialise.sh changed the pinned manifest digest: commit and push it, then re-run"
-        fi
+        assert_pinned_digest_is_pushed
 
         log "2/3 deploy the pattern (in the background: it waits for the unlock)"
         # The install gets its own file: this script's own output is being
