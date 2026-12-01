@@ -51,10 +51,11 @@ helper:
 
 kbs:
   port: 8080
-  # Trustee's log level. debug is what makes an attestation failure diagnosable
-  # without exec (the Init-Data denies exec by design); it logs claims, never
-  # resource values.
-  logLevel: debug
+  # Trustee's log level. info, not debug: on kata-cc this platform does not
+  # drain container stdout/stderr, so a chatty container's pipe fills and the
+  # process blocks (see the POC report). Raise it only while debugging, and
+  # expect the CVM to stall if you leave it high.
+  logLevel: info
 
 # Workloads use the cluster-internal Service name, which is what the sealed
 # certificate names. The Route is TLS passthrough and only for convenience:
