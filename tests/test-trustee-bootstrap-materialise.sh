@@ -104,14 +104,22 @@ case "${1:-}" in
       node) echo "172.25.53.15";;
       service) echo "30890";;
       namespace) [ -f "$log.ns.${3:-}" ];;
+      configmap)
+        # binaryData.bundle.age, base64 of whatever --from-file published.
+        base64 -w0 "$(cat "$log.bundle")";;
       *) exit 0;;
     esac;;
+  delete) exit 0;;
   create)
     if [ "${2:-}" = "namespace" ]; then
         touch "$log.ns.$3"
         echo "namespace/$3 created"
         exit 0
-    fi;;
+    fi
+    case "$*" in
+      *trustee-sealed-bundle*)
+        for a in "$@"; do case "$a" in --from-file=bundle.age=*) printf "%s" "${a##*=}" >"$log.bundle";; esac; done;;
+    esac;;
   apply) cat >>"$log.cm"; echo "applied";;
 esac
 exit 0

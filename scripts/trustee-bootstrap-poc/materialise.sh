@@ -141,6 +141,10 @@ pki() {
     # deployment would use Trustee's file:// backend with the collaterals
     # inside the tree; see the POC report.
     local collateral_service="https://api.trustedservices.intel.com/sgx/certification/v4/"
+    if [ "$COLLATERAL" != file ]; then
+        # A tree sealed for PCS must not carry a previous run's collateral file.
+        rm -rf "$TREE/dcap"
+    fi
     if [ "$COLLATERAL" = file ]; then
         mkdir -p "$TREE/dcap"
         oc -n "$RVPS_NS" get secret "$COLLATERAL_SECRET" \
@@ -402,9 +406,17 @@ publish() {
     oc create configmap trustee-ceremony-manifest -n "$NS_TRUSTEE" \
         --from-file=ceremony.json="$STATE/ceremony/ceremony.json" \
         --dry-run=client -o yaml | oc apply -f -
+    # Replace, not apply: the bundle is binaryData, and a ConfigMap's 1 MiB
+    # limit means a too-large bundle must fail loudly here rather than leave a
+    # stale one mounted in the CVM (which is how a Share gets rejected later).
+    oc delete configmap trustee-sealed-bundle -n "$NS_TRUSTEE" --ignore-not-found >/dev/null
     oc create configmap trustee-sealed-bundle -n "$NS_TRUSTEE" \
-        --from-file=bundle.age="$CARGO/bundle.age" \
-        --dry-run=client -o yaml | oc apply -f -
+        --from-file=bundle.age="$CARGO/bundle.age" >/dev/null
+    local stored
+    stored=$(oc get configmap trustee-sealed-bundle -n "$NS_TRUSTEE" \
+        -o jsonpath='{.binaryData.bundle\.age}' | base64 -d | sha256sum | cut -d' ' -f1)
+    [ "$stored" = "$BUNDLE_SHA" ] ||
+        die "the cluster stored a different bundle ($stored) than the one sealed ($BUNDLE_SHA)"
     for ns in "$NS_TRUSTEE" "$NS_WORK"; do
         oc create configmap "$CERT_CM" -n "$ns" --from-file=tls.crt="$TREE/tls.crt" \
             --dry-run=client -o yaml | oc apply -f -
