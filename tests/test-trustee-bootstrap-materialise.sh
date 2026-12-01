@@ -312,6 +312,12 @@ fi
 grep -q "purged: $STATE/tree" "$TMP/purge.log"
 verdict "the purge names what it removed" $?
 
+# I. the Trustee image is a value, not a code edit --------------------------
+KBS_IMAGE=registry.example.test/trustee@sha256:abc123 RESEAL=1 "$SCRIPT" >/dev/null 2>&1
+verdict "a run with KBS_IMAGE exits 0" $?
+grep -q "^kbsImage: registry.example.test/trustee@sha256:abc123$" "$VALUES"
+verdict "KBS_IMAGE pinned in the chart values" $?
+
 # H. purge also applies when the bundle is reused ---------------------------
 RESEAL=1 "$SCRIPT" >/dev/null 2>&1   # a fresh tree and bundle
 if [ -d "$STATE/tree" ]; then ok "tree present before the reuse purge"; else bad "no tree to purge"; fi

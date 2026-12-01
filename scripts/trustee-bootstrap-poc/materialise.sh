@@ -102,6 +102,24 @@ key_ceremony() {
 # The chart pins the digest, and the pod's argument is what the helper checks
 # the mounted manifest against. Publish it by committing this value: it is
 # the channel the cluster host cannot change.
+# The Trustee image inside the CVM is the one thing a second run changes: the
+# upstream built-in-AS image for the reference run, the Red Hat
+# build-of-trustee image for the downstream one. Pin it the same way as the
+# manifest digest — in the chart, so ArgoCD and the sealed tree agree.
+pin_kbs_image() {
+    [ -n "${KBS_IMAGE:-}" ] || return 0
+    python3 - "$VALUES" "$KBS_IMAGE" <<'PY2'
+import re, sys
+path, image = sys.argv[1], sys.argv[2]
+text = open(path).read()
+new, n = re.subn(r"(?m)^kbsImage:.*$", f"kbsImage: {image}", text)
+if n != 1:
+    sys.exit(f"expected exactly one kbsImage line in {path}, found {n}")
+open(path, "w").write(new)
+PY2
+    log "pinned kbsImage in ${VALUES#"$REPO_ROOT"/} — commit it"
+}
+
 pin_manifest_digest() {
     python3 - "$VALUES" "$MANIFEST_SHA" <<'PY'
 import re, sys
@@ -516,6 +534,7 @@ EOF
 preflight
 key_ceremony
 pin_manifest_digest
+pin_kbs_image
 pki
 write_cvm_initdata
 write_work_initdata
