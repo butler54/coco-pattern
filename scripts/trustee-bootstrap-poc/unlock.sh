@@ -17,7 +17,7 @@ TB=${TB:-$STATE/bin/trustee-bootstrap}
 OPERATORS=${OPERATORS:-alice,bob}
 NS_TRUSTEE=${NS_TRUSTEE:-trustee-bootstrap}
 NS_WORK=${NS_WORK:-hello-bootstrap}
-KBS_HOST=${KBS_HOST:-trustee-bootstrap-kbs.trustee-bootstrap.svc}
+KBS_HOST=${KBS_HOST:-trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local}
 TEE=${TEE:-tdx}
 
 log() { printf '==> %s\n' "$*"; }
@@ -42,8 +42,17 @@ log "run directory: $XDG_RUNTIME_DIR (tmpfs)"
 BUNDLE_SHA=$(sha256sum "$STATE/cargo/bundle.age" | cut -d' ' -f1)
 NODE_IP=$(oc get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' |
     tr ' ' '\n' | grep -E '^[0-9.]+$' | head -1)
-NODE_PORT=$(oc get service trustee-bootstrap-helper -n "$NS_TRUSTEE" -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)
-[ -n "$NODE_PORT" ] || die "the trustee-bootstrap-helper Service does not exist yet: sync the trustee-bootstrap Application"
+
+# The helper Service exists from the moment the CVM's Application syncs. When
+# this runs from e2e.sh the CVM may still be a wave away, so wait for it.
+deadline=$((SECONDS + ${ENDPOINT_TIMEOUT:-60}))
+NODE_PORT=""
+while [ $SECONDS -lt "$deadline" ]; do
+    NODE_PORT=$(oc get service trustee-bootstrap-helper -n "$NS_TRUSTEE" -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)
+    [ -n "$NODE_PORT" ] && break
+    sleep 10
+done
+[ -n "$NODE_PORT" ] || die "the trustee-bootstrap-helper Service did not appear: is the trustee-bootstrap Application synced?"
 ENDPOINT=${ENDPOINT:-http://$NODE_IP:$NODE_PORT}
 log "endpoint: $ENDPOINT (relay), bundle $BUNDLE_SHA"
 

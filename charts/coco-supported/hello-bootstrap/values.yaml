@@ -23,7 +23,7 @@ resourcePath: default/hello/bootstrap
 # Trustee CVM endpoint, from the Trustee's sealed certificate. The Route is
 # TLS passthrough, so this name is the only one that validates.
 kbs:
-  name: trustee-bootstrap-kbs.trustee-bootstrap.svc
+  name: trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local
   port: 8080
   namespace: trustee-bootstrap
   # Public certificate of the CVM's KBS, for the unlock gate below.

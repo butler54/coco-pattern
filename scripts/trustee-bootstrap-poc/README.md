@@ -35,12 +35,23 @@ has happened.
 ## Deploy
 
 The charts render nothing that the cluster must not supply, so three steps run
-out of band, in this order.
+out of band, in this order. `e2e.sh` runs them for you, from a bare cluster to
+a workload that has proved its Init-Data:
 
 ```sh
-# 0. one-time: the CLI (no Go needed on the host)
+STATE=$HOME/trustee-bootstrap-poc SECRET_VALUE='<the secret to serve>' \
+  ./scripts/trustee-bootstrap-poc/e2e.sh
+```
+
+By hand, the same steps are:
+
+```sh
+# 0. one-time: the CLI (no Go needed on the host). The POC runs a fork branch
+#    that seeds the Attestation Service's EAR policy — without it an operator
+#    verifier can never be affirming on a host whose Intel TCB is OutOfDate.
 podman run --rm -v "$PWD/tb:/src:Z" -w /src -e CGO_ENABLED=0 \
-  docker.io/library/golang:1.26.4-alpine go build -o /src/trustee-bootstrap ./cmd/trustee-bootstrap
+  docker.io/library/golang:1.26.4-alpine sh -c \
+  'go build -o /src/trustee-bootstrap ./cmd/trustee-bootstrap'
 
 # 1. the Infrastructure Operator: key ceremony, sealing, Init-Data, ConfigMaps
 STATE=$HOME/trustee-bootstrap-poc SECRET_VALUE='<the secret to serve>' \
@@ -48,12 +59,18 @@ STATE=$HOME/trustee-bootstrap-poc SECRET_VALUE='<the secret to serve>' \
 
 # 2. publish the Ceremony Manifest digest the script printed, then sync
 git commit -am "chore(poc): pin ceremony manifest digest" && git push
-./pattern.sh make install            # or: sync the trustee-bootstrap Application
+TARGET_ORIGIN=origin TARGET_BRANCH=feat/trustee-bootstrap-poc \
+  ./pattern.sh make install            # finishes only after step 3
 
 # 3. each Security Operator, one after another
 ./scripts/trustee-bootstrap-poc/unlock.sh
 curl http://"$(oc get route hello-bootstrap -n hello-bootstrap -o jsonpath='{.spec.host}')"/secret.txt
 ```
+
+`make install` cannot finish before the unlock: the Trustee CVM's Application
+sits at wave 40 and its pod is Pending until K Shares have arrived, so the
+parent Application stays Progressing. `e2e.sh` therefore runs it in the
+background and drives the unlock, which is what "one command" means here.
 
 `materialise.sh` takes the TDX reference values from
 `~/.coco-pattern/firmware-reference-values.json` when it exists (that is what

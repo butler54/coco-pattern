@@ -30,7 +30,7 @@ CARGO=$STATE/cargo
 
 NS_TRUSTEE=${NS_TRUSTEE:-trustee-bootstrap}
 NS_WORK=${NS_WORK:-hello-bootstrap}
-KBS_HOST=${KBS_HOST:-trustee-bootstrap-kbs.trustee-bootstrap.svc}
+KBS_HOST=${KBS_HOST:-trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local}
 KBS_PORT=${KBS_PORT:-8080}
 RESOURCE=${RESOURCE:-default/hello/bootstrap}
 THRESHOLD=${THRESHOLD:-2}
