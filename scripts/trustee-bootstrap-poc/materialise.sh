@@ -390,6 +390,12 @@ seal_bundle() {
             BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
             cp "$TREE/tls.crt" "$CARGO/tls.crt"
             log "bundle: reusing $CARGO/bundle.age ($BUNDLE_SHA); RESEAL=1 re-seals"
+            # A protected plaintext tree must go even when nothing was re-sealed:
+            # the operator asked for the plaintext to be destroyed, not for a
+            # seal to happen.
+            if [ "${PURGE_PLAINTEXT:-0}" = 1 ]; then
+                purge_plaintext
+            fi
             return
         fi
         die "the sealed inputs changed (Init-Data, resource, AS policy or reference values); re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"

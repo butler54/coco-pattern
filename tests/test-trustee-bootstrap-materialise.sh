@@ -312,6 +312,15 @@ fi
 grep -q "purged: $STATE/tree" "$TMP/purge.log"
 verdict "the purge names what it removed" $?
 
+# H. purge also applies when the bundle is reused ---------------------------
+RESEAL=1 "$SCRIPT" >/dev/null 2>&1   # a fresh tree and bundle
+if [ -d "$STATE/tree" ]; then ok "tree present before the reuse purge"; else bad "no tree to purge"; fi
+PURGE_PLAINTEXT=1 "$SCRIPT" >"$TMP/purge-reuse.log" 2>&1
+verdict "a reuse run with PURGE_PLAINTEXT=1 exits 0" $?
+if [ ! -d "$STATE/tree" ]; then ok "reuse path purged the plaintext tree"; else bad "reuse path left the plaintext tree"; fi
+grep -q "reusing" "$TMP/purge-reuse.log"
+verdict "the reuse path really reused the bundle" $?
+
 echo
 if [ "$fail" -ne 0 ]; then
     echo "FAILED"
