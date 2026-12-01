@@ -109,6 +109,13 @@ main() {
         log "1/3 materialise the sealed bundle and the out-of-band ConfigMaps"
         "$REPO_ROOT/scripts/trustee-bootstrap-poc/materialise.sh"
 
+        # ArgoCD deploys from Git, not from this working tree: an unpushed
+        # manifest digest means the helper refuses a manifest the cluster
+        # serves it. Fail here instead of three waves later.
+        if ! git -C "$REPO_ROOT" diff --quiet -- charts/coco-supported/trustee-bootstrap/values.yaml; then
+            die "materialise.sh changed the pinned manifest digest: commit and push it, then re-run"
+        fi
+
         log "2/3 deploy the pattern (in the background: it waits for the unlock)"
         TARGET_ORIGIN=$TARGET_ORIGIN TARGET_BRANCH=$TARGET_BRANCH \
             "$REPO_ROOT/pattern.sh" make install >"$LOG" 2>&1 &

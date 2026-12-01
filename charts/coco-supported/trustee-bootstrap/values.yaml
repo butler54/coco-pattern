@@ -47,6 +47,10 @@ helper:
 
 kbs:
   port: 8080
+  # Trustee's log level. debug is what makes an attestation failure diagnosable
+  # without exec (the Init-Data denies exec by design); it logs claims, never
+  # resource values.
+  logLevel: debug
 
 # Workloads use the cluster-internal Service name, which is what the sealed
 # certificate names. The Route is TLS passthrough and only for convenience:

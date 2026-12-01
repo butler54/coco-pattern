@@ -52,6 +52,9 @@ spec:
         - /usr/local/bin/kbs
         - --config-file
         - /trustee/config/kbs.toml
+      env:
+        - name: RUST_LOG
+          value: {{ .Values.kbs.logLevel }}
       ports:
         - name: kbs
           containerPort: {{ .Values.kbs.port }}
