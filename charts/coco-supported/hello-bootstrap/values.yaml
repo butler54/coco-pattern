@@ -5,8 +5,12 @@
 # bundle — so "the same cluster's Trustee serves this workload" is an
 # attestation result, not a network reachability result.
 
-# Same images as the other workload charts, pinned by digest.
-image: registry.redhat.io/ubi9/httpd-24@sha256:68a91ff691092f455fea682330c499588747231c16516cd4f35aff821e6847f2
+# registry.access.redhat.com, not registry.redhat.io: the guest pulls this
+# image itself, and registry.redhat.io needs credentials that only the
+# pattern's KBS can hand out (its Init-Data carries
+# authenticated_registry_credentials_uri). access.redhat.com pulls anonymously,
+# which this POC's Init-Data relies on.
+image: registry.access.redhat.com/ubi9/httpd-24@sha256:6dd26c085de2ce7c2e3afe15eb2e25a18ad17ff108a18b2678849c246c90e10b
 # The init container only needs curl and the CDH socket.
 initImage: registry.access.redhat.com/ubi9/ubi@sha256:d23de56b875028e6e557a45a635792feecae22f74fe7794dba41198cae0cc16b
 
