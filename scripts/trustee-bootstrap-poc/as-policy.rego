@@ -1,35 +1,49 @@
 package policy
 
-# The Attestation Service's EAR policy for the Trustee CVM's TDX guests.
+# The Attestation Service's EAR policy, for the Trustee CVM and for each
+# Security Operator's Operator Verifier.
 #
-# It mirrors the TDX block of the pattern's own Attestation Service policy
-# (trustee-chart templates/attestation-policy.yaml), including the
-# `else := 3` fallback: this lab's Intel TCB carries outstanding advisories
-# (tcb_status "OutOfDate"), so the upstream default policy's
-# `tcb_status == "UpToDate"` rule can never be affirming here and every
-# appraisal would be contraindicated. The same policy therefore runs in the
-# CVM's Attestation Service and in each Security Operator's Operator
-# Verifier: both sides take the same decision.
+# Trustee v0.22.0's AS reads two documents out of this policy:
+# `trust_claims` (the AR4SI trust vector) and `extensions`. A policy that only
+# defines rules named `hardware`/`configuration` — the shape the Red Hat
+# build-of-trustee's older AS accepts — silently yields all-zero claims here,
+# which is a denial for every request. That is why the map is explicit.
 #
-# What it does NOT do (deliberately, see the POC report):
-#   - it does not check Init-Data. The CVM's resource policy binds the
-#     workload's exact Init-Data digest, and each Operator Policy binds the
-#     CVM's, so an extra prefix match here would add a second, weaker copy.
-#   - it does not check SNP or TPM claims: this deployment is TDX only.
+# The decisions are the pattern's own: same TDX checks as
+# trustee-chart's attestation policy, including its OutOfDate fallback, because
+# this lab's Intel TCB carries outstanding advisories and a strict
+# `tcb_status == "UpToDate"` rule could never be affirming here.
 #
-# Tiers follow EAR: 0 contraindicated, 1 warning, 2-31 affirming, 97
-# contraindicated. The overall status is the worst tier in the vector.
+# What it deliberately does NOT check (see the POC report):
+#   - Init-Data. The CVM's resource policy binds the workload's exact Init-Data
+#     digest and each Operator Policy binds the CVM's, so a second, looser
+#     check here would only add noise.
+#   - SNP or TPM claims: this deployment is TDX only.
 
 import rego.v1
 
+# AR4SI: 2 affirmative, 3 warning, 33/36/97 "not recognized / unavailable".
+default executables := 33
 default hardware := 97
-default configuration := 97
-default executables := 97
-default instance_identity := 0
+default configuration := 36
 default file_system := 0
+default instance_identity := 0
 default runtime_opaque := 0
 default storage_opaque := 0
 default sourced_data := 0
+
+trust_claims := {
+	"executables": executables,
+	"hardware": hardware,
+	"configuration": configuration,
+	"file-system": file_system,
+	"instance-identity": instance_identity,
+	"runtime-opaque": runtime_opaque,
+	"storage-opaque": storage_opaque,
+	"sourced-data": sourced_data,
+}
+
+extensions := []
 
 # A real Intel TDX quote whose TD matches the reference value, fully patched.
 hardware := 2 if {
