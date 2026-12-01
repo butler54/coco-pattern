@@ -27,6 +27,8 @@ TB=${TB:-$STATE/bin/trustee-bootstrap}
 TB_SRC=${TB_SRC:-$STATE/trustee-bootstrap}
 TREE=$STATE/tree
 CARGO=$STATE/cargo
+# Where Trustee sees the published tree (the Bootstrap Helper's --out).
+TRUSTEE_ROOT=${TRUSTEE_ROOT:-/trustee/config}
 
 NS_TRUSTEE=${NS_TRUSTEE:-trustee-bootstrap}
 NS_WORK=${NS_WORK:-hello-bootstrap}
@@ -40,6 +42,13 @@ HOLDERS=${HOLDERS:-alice,bob}
 # image, which predates AuthenticatedAuthorization. DenyAll removes the admin
 # API entirely and needs no admin key; the CLI's POC branch accepts it.
 ADMIN_MODE=${ADMIN_MODE:-AuthenticatedAuthorization}
+# TDX collateral for the CVM's Attestation Service: "pcs" fetches it from
+# Intel's PCS over the internet; "file" seals the pattern's collected
+# collateral into the bundle, so the guest needs no egress. Use file in a lab
+# whose guests cannot (or should not) reach the internet.
+COLLATERAL=${COLLATERAL:-pcs}
+COLLATERAL_SECRET=${COLLATERAL_SECRET:-tdx-collateral}
+COLLATERAL_SECRET_KEY=${COLLATERAL_SECRET_KEY:-platform_collaterals.json}
 CERT_CM=${CERT_CM:-trustee-bootstrap-kbs-cert}
 CVM_INITDATA_CM=${CVM_INITDATA_CM:-trustee-bootstrap-cvm-initdata}
 WORK_INITDATA_CM=${WORK_INITDATA_CM:-initdata}
@@ -131,10 +140,20 @@ pki() {
     # Trustee's compiled-in default (which is the same URL). An airgap
     # deployment would use Trustee's file:// backend with the collaterals
     # inside the tree; see the POC report.
-    cat >>"$TREE/kbs.toml" <<'EOF'
+    local collateral_service="https://api.trustedservices.intel.com/sgx/certification/v4/"
+    if [ "$COLLATERAL" = file ]; then
+        mkdir -p "$TREE/dcap"
+        oc -n "$RVPS_NS" get secret "$COLLATERAL_SECRET" \
+            -o jsonpath="{.data.platform_collaterals\.json}" | base64 -d >"$TREE/dcap/platform_collaterals.json"
+        [ -s "$TREE/dcap/platform_collaterals.json" ] || die "no $COLLATERAL_SECRET_KEY in $COLLATERAL_SECRET/$RVPS_NS"
+        # KBS sees the tree at TRUSTEE_ROOT, not at the sealing machine's path.
+        collateral_service="file://$TRUSTEE_ROOT/dcap/platform_collaterals.json"
+        log "collateral: sealed from Secret $COLLATERAL_SECRET/$RVPS_NS ($(stat -c %s "$TREE/dcap/platform_collaterals.json") bytes)"
+    fi
+    cat >>"$TREE/kbs.toml" <<EOF
 
 [attestation_service.verifier_config.dcap_verifier]
-collateral_service = "https://api.trustedservices.intel.com/sgx/certification/v4/"
+collateral_service = "$collateral_service"
 tcb_update_type = "early"
 EOF
     set_admin_mode
