@@ -19,7 +19,7 @@
 # both of them from the jump host).
 #
 # Requires: oc (logged in to the target cluster), podman, trustee-bootstrap
-# (see POC-BUILD.md), and the reference values either collected
+# (see scripts/trustee-bootstrap-poc/README.md), and the reference values either collected
 # (make collect-firmware-refvals) or present in the cluster's RVPS.
 set -euo pipefail
 
@@ -40,7 +40,7 @@ need() { command -v "$1" >/dev/null || die "missing $1"; }
 preflight() {
     need oc; need podman; need git
     oc whoami >/dev/null || die "oc is not logged in"
-    [ -x "${TB:-$STATE/bin/trustee-bootstrap}" ] || die "no trustee-bootstrap (see POC-BUILD.md)"
+    [ -x "${TB:-$STATE/bin/trustee-bootstrap}" ] || die "no trustee-bootstrap (see scripts/trustee-bootstrap-poc/README.md)"
     [ -f "$REPO_ROOT/values-global.yaml" ] || die "run from a pattern checkout"
     grep -q 'clusterGroupName: baremetal' "$REPO_ROOT/values-global.yaml" ||
         die "values-global.yaml is not on the baremetal cluster group"

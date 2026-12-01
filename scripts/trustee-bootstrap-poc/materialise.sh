@@ -17,7 +17,7 @@
 # the PKI and the bundle. Changed inputs need RESEAL=1, which rotates the
 # bundle digest and so invalidates every Operator Policy built before it.
 #
-# Requires: trustee-bootstrap (see POC-BUILD.md), oc (logged in), openssl,
+# Requires: trustee-bootstrap (see scripts/trustee-bootstrap-poc/README.md), oc (logged in), openssl,
 # python3, gzip, base64.
 set -euo pipefail
 
@@ -52,7 +52,7 @@ need() { command -v "$1" >/dev/null || die "missing $1"; }
 
 preflight() {
     need oc; need openssl; need python3; need gzip; need base64; need sha256sum
-    [ -x "$TB" ] || die "no trustee-bootstrap at $TB (build it: see POC-BUILD.md)"
+    [ -x "$TB" ] || die "no trustee-bootstrap at $TB (build it: see scripts/trustee-bootstrap-poc/README.md)"
     [ -f "$TB_SRC/deploy/examples/trustee-config/kbs.toml" ] || die "no trustee-bootstrap source at $TB_SRC"
     [ -f "$POLICY" ] || die "no agent policy at $POLICY"
     oc whoami >/dev/null || die "oc is not logged in"
@@ -259,7 +259,7 @@ PY
 # "OutOfDate" (outstanding Intel advisories), so the default would make every
 # appraisal contraindicated. The policy below is the pattern's own TDX
 # decision, including its OutOfDate fallback. It is also what each Security
-# Operator's Operator Verifier runs (see the fork patch in POC-BUILD.md).
+# Operator's Operator Verifier runs (see the fork patch in scripts/trustee-bootstrap-poc/README.md).
 as_policy() {
     mkdir -p "$TREE/storage/attestation_service_policy"
     cp "$REPO_ROOT/scripts/trustee-bootstrap-poc/as-policy.rego" \

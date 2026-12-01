@@ -7,7 +7,7 @@
 # and reaches the CVM only through the relay the CLI opens outbound, so no
 # inbound connection terminates on this machine.
 #
-# Requires: trustee-bootstrap (see POC-BUILD.md), podman, oc (logged in, for
+# Requires: trustee-bootstrap (see scripts/trustee-bootstrap-poc/README.md), podman, oc (logged in, for
 # the endpoint and the readiness check), and $XDG_RUNTIME_DIR on tmpfs — the
 # Operator Verifier keeps the Share payload there and refuses a disk.
 set -euo pipefail
@@ -23,7 +23,7 @@ TEE=${TEE:-tdx}
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-[ -x "$TB" ] || die "no trustee-bootstrap at $TB (see POC-BUILD.md)"
+[ -x "$TB" ] || die "no trustee-bootstrap at $TB (see scripts/trustee-bootstrap-poc/README.md)"
 [ -f "$STATE/cvm-init.toml" ] || die "no $STATE/cvm-init.toml — run materialise.sh first"
 [ -f "$STATE/reference-values.json" ] || die "no $STATE/reference-values.json — run materialise.sh first"
 [ -f "$STATE/cargo/bundle.age" ] || die "no $STATE/cargo/bundle.age — run materialise.sh first"

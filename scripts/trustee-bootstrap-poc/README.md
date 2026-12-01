@@ -46,12 +46,16 @@ STATE=$HOME/trustee-bootstrap-poc SECRET_VALUE='<the secret to serve>' \
 By hand, the same steps are:
 
 ```sh
-# 0. one-time: the CLI (no Go needed on the host). The POC runs a fork branch
-#    that seeds the Attestation Service's EAR policy — without it an operator
-#    verifier can never be affirming on a host whose Intel TCB is OutOfDate.
+# 0. one-time: the CLI. The POC runs a fork branch (see "The fork patch"
+#    below), so clone the fork and check that branch out first: the plain
+#    upstream CLI cannot unlock this host. No Go is needed on the host.
+git clone https://github.com/butler54/trustee-bootstrap tb
+git -C tb checkout poc/operator-ear-policy
 podman run --rm -v "$PWD/tb:/src:Z" -w /src -e CGO_ENABLED=0 \
   docker.io/library/golang:1.26.4-alpine sh -c \
-  'go build -o /src/trustee-bootstrap ./cmd/trustee-bootstrap'
+  'CGO_ENABLED=0 go build -trimpath -o /src/trustee-bootstrap ./cmd/trustee-bootstrap'
+mkdir -p "$HOME/trustee-bootstrap-poc/bin" && \
+  mv tb/trustee-bootstrap "$HOME/trustee-bootstrap-poc/bin/trustee-bootstrap"
 
 # 1. the Infrastructure Operator: key ceremony, sealing, Init-Data, ConfigMaps
 STATE=$HOME/trustee-bootstrap-poc SECRET_VALUE='<the secret to serve>' \
@@ -91,6 +95,28 @@ deployment seal its material before the pattern is installed.
 | `charts/.../trustee-bootstrap/values.yaml` | the manifest digest | yes — publishing it is the point |
 
 The ceremony key exists only in the shares: `ceremony split` never writes it.
+
+## The fork patch
+
+`butler54/trustee-bootstrap`, branch `poc/operator-ear-policy`, two commits.
+It seeds the Attestation Service's EAR policy into each Operator Verifier run
+directory (`pkg/verifier/operator_ear_policy.go` embeds the policy,
+`runFiles()` writes it to `storage/attestation_service_policy/default_cpu.rego`).
+
+Why it is needed: KBS installs its compiled-in default policy with
+`overwrite=false`, and that default marks TDX hardware affirming only when
+`tcb_status == "UpToDate"`. This lab's Intel TCB reports `OutOfDate` (open
+advisories), so with an unpatched CLI every `approve` would deny every Share,
+forever, on a node that attests fine under the pattern's own policy. The
+seeded policy is that same pattern policy — the one the Red Hat KBS in this
+cluster already runs, including its `OutOfDate` fallback — so the Operator
+Verifier and the Trustee CVM's Attestation Service take the same decision.
+
+It changes no protocol, no relay limit and no sealed format. `go vet` and
+`go test ./pkg/verifier/... ./pkg/policy/...` pass on it, and the same file is
+sealed into the CVM's bundle from this repository
+(`scripts/trustee-bootstrap-poc/as-policy.rego`). It is a proof-of-concept
+patch: the report asks upstream for a supported way to do this.
 
 ## Operational facts worth knowing before you change anything
 
