@@ -20,7 +20,7 @@ kbsImage: ghcr.io/confidential-containers/key-broker-service:built-in-as-v0.22.0
 # SHA-256 of the Ceremony Manifest, in lowercase hex. The helper refuses any
 # manifest with another digest (its Init-Data pins this argument). The Key
 # Ceremony is a one-time event, so this value is a committed fixture.
-ceremonyManifestSha256: "7696b1968053fe8328944a057490f4b7222f6de6e42fa642b76576d76e1454b3"
+ceremonyManifestSha256: "77e65e644ec3006be8f1fd42dbb6ec78349c282d1e1ab3f87d192171aa161eb7"
 
 # CoCo runtime class. The CVM must be a confidential VM: bootstrap attestation
 # appraises this pod's TEE evidence.

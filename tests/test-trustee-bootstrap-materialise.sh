@@ -136,6 +136,8 @@ export VALUES=$TMP/values.yaml
 export SECRET_VALUE=shh-1
 cp "$REPO/charts/coco-supported/trustee-bootstrap/values.yaml" "$VALUES"
 
+repo_values_before=$(sha256sum "$REPO/charts/coco-supported/trustee-bootstrap/values.yaml")
+
 out=$("$SCRIPT" 2>&1)
 rc=$?
 verdict "materialise.sh exits 0" "$rc"
@@ -241,6 +243,14 @@ else
 fi
 KBS_HOST=other.svc RESEAL=1 "$SCRIPT" >/dev/null 2>&1
 verdict "RESEAL=1 re-seals" $?
+
+# G. the repository is untouched --------------------------------------------
+repo_values_after=$(sha256sum "$REPO/charts/coco-supported/trustee-bootstrap/values.yaml")
+if [ "$repo_values_before" = "$repo_values_after" ]; then
+    ok "the repository's chart values are untouched"
+else
+    bad "the script wrote into the repository's chart values (VALUES override ignored)"
+fi
 
 # F. the Red Hat image variant ----------------------------------------------
 ADMIN_MODE=DenyAll KBS_HOST=rh.svc RESEAL=1 "$SCRIPT" >/dev/null 2>&1

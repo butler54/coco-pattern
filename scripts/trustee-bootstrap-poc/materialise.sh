@@ -48,7 +48,9 @@ RVPS_NS=${RVPS_NS:-trustee-operator-system}
 # Collected before the cluster exists (make collect-firmware-refvals); falls
 # back to the cluster's RVPS ConfigMap when absent.
 REFVALUES_FILE=${REFVALUES_FILE:-$HOME/.coco-pattern/firmware-reference-values.json}
-VALUES=$REPO_ROOT/charts/coco-supported/trustee-bootstrap/values.yaml
+# Overridable so tests (and a caller with a second checkout) never write into
+# the repository's own chart.
+VALUES=${VALUES:-$REPO_ROOT/charts/coco-supported/trustee-bootstrap/values.yaml}
 POLICY=$REPO_ROOT/scripts/trustee-bootstrap-poc/agent-policy.rego
 
 log() { printf '==> %s\n' "$*"; }
