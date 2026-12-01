@@ -45,17 +45,20 @@ trust_claims := {
 
 extensions := []
 
-# A real Intel TDX quote whose TD matches the reference value, fully patched.
+# The rules are `else` chains, not independent rules: two definitions that both
+# match are a Rego conflict, and the AS fails the whole appraisal with
+# "rule conflicts with the following rule" instead of picking one.
+#
+# A real Intel TDX quote whose TD matches the reference value, fully patched;
+# otherwise the pattern's fallback (real TDX, known advisories, collateral
+# present, which is this lab's state).
 hardware := 2 if {
 	input["tdx"].quote.header.tee_type == "81000000"
 	input["tdx"].quote.header.vendor_id == "939a7233f79c4ca9940a0db3957f0607"
 	input["tdx"].quote.body.mr_td in query_reference_value("mr_td")
 	input["tdx"].tcb_status == "UpToDate"
 	input["tdx"].collateral_expiration_status == "0"
-}
-
-# The pattern's fallback: real TDX, known advisories, collateral present.
-hardware := 3 if {
+} else := 3 if {
 	input["tdx"].quote.header.tee_type == "81000000"
 	input["tdx"].quote.header.vendor_id == "939a7233f79c4ca9940a0db3957f0607"
 	input["tdx"].quote.body.mr_td in query_reference_value("mr_td")
@@ -65,19 +68,15 @@ hardware := 3 if {
 configuration := 2 if {
 	input["tdx"].td_attributes.debug == false
 	input["tdx"].quote.body.xfam in query_reference_value("xfam")
-}
-
-# Debug off is the claim that matters; a guest without an xfam reference value
-# is still configuration-trustworthy.
-configuration := 3 if {
+} else := 3 if {
+	# Debug off is the claim that matters; a guest without an xfam reference
+	# value is still configuration-trustworthy.
 	input["tdx"].td_attributes.debug == false
 }
 
 executables := 2 if {
 	input["tdx"].quote.body.rtmr_1 in query_reference_value("rtmr_1")
 	input["tdx"].quote.body.rtmr_2 in query_reference_value("rtmr_2")
-}
-
-executables := 3 if {
+} else := 3 if {
 	input["tdx"].quote.body.rtmr_1 in query_reference_value("rtmr_1")
 }
