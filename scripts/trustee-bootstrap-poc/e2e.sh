@@ -77,11 +77,11 @@ assert_install_finished() {
     log "waiting for pattern.sh make install to finish (it cannot until the unlock lands)"
     while kill -0 "$pid" 2>/dev/null; do
         if [ $SECONDS -gt "$deadline" ]; then
-            die "pattern.sh make install is still running after $((INSTALL_TIMEOUT / 60)) min; see $LOG"
+            die "pattern.sh make install is still running after $((INSTALL_TIMEOUT / 60)) min; see $INSTALL_LOG"
         fi
         sleep 15
     done
-    wait "$pid" || die "pattern.sh make install failed; see the tail of $LOG"
+    wait "$pid" || die "pattern.sh make install failed; see $INSTALL_LOG"
     log "pattern.sh make install finished"
 }
 
@@ -119,8 +119,11 @@ main() {
         fi
 
         log "2/3 deploy the pattern (in the background: it waits for the unlock)"
+        # The install gets its own file: this script's own output is being
+        # tee'd into $LOG, and two writers to one file interleave.
+        INSTALL_LOG=$STATE/install.log
         TARGET_ORIGIN=$TARGET_ORIGIN TARGET_BRANCH=$TARGET_BRANCH \
-            "$REPO_ROOT/pattern.sh" make install >"$LOG" 2>&1 &
+            "$REPO_ROOT/pattern.sh" make install >"$INSTALL_LOG" 2>&1 &
         local install_pid=$!
 
         wait_for_cvm
