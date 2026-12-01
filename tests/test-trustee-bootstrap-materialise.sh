@@ -239,8 +239,7 @@ before=$(sha256sum "$STATE/cargo/bundle.age" | cut -d' ' -f1)
 "$SCRIPT" >/dev/null 2>&1
 verdict "re-running is idempotent" $?
 after=$(sha256sum "$STATE/cargo/bundle.age" | cut -d' ' -f1)
-[ "$before" = "$after" ]
-verdict "bundle unchanged on re-run" $?
+if [ "$before" = "$after" ]; then ok "bundle unchanged on re-run"; else bad "re-run re-sealed the bundle"; fi
 
 KBS_HOST=other.svc "$SCRIPT" >"$TMP/drift.log" 2>&1
 drift=$?
