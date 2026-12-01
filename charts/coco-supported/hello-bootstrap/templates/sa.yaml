@@ -1,0 +1,19 @@
+{{- /* Same grant as the other workload charts: httpd runs as root and the
+init container mounts the shared volume as root. */ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hello-bootstrap
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hello-bootstrap-privileged-scc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:privileged
+subjects:
+  - kind: ServiceAccount
+    name: hello-bootstrap
+    namespace: {{ .Release.Namespace }}

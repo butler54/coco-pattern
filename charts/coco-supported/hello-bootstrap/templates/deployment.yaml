@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-bootstrap
+  labels:
+    app: hello-bootstrap
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  replicas: 1
+  # Recreate: two pods at once would each ask for the secret with different
+  # ephemeral keys.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hello-bootstrap
+  template:
+    metadata:
+      labels:
+        app: hello-bootstrap
+      annotations:
+        # Kyverno injects this ConfigMap's Init-Data into the pod.
+        coco.io/initdata-configmap: {{ .Values.initdataConfigMap }}
+        io.katacontainers.config.runtime.create_container_timeout: "900"
+    spec:
+      serviceAccountName: hello-bootstrap
+      runtimeClassName: {{ .Values.runtimeClassName }}
+      securityContext:
+        runAsUser: 0
+      initContainers:
+        # CDH does the RCAR: it asks the Trustee CVM for the resource, the CVM
+        # appraises this pod's TEE evidence and releases it only if the
+        # Init-Data digest matches the bundle's resource policy.
+        - name: fetch
+          image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.initImage) }}
+          command:
+            - /bin/sh
+            - -c
+            - >
+              curl -sf http://127.0.0.1:8006/cdh/resource/{{ .Values.resourcePath }}
+              -o /var/www/html/secret.txt && cat /var/www/html/secret.txt
+          volumeMounts:
+            - name: shared-volume
+              mountPath: /var/www/html
+      containers:
+        - name: httpd
+          image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.image) }}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /secret.txt
+              port: http
+          volumeMounts:
+            - name: shared-volume
+              mountPath: /var/www/html
+            - name: initdata
+              mountPath: /opt/confidential-containers/initdata
+              readOnly: true
+      volumes:
+        - name: shared-volume
+          emptyDir: {}
+        - name: initdata
+          configMap:
+            name: {{ .Values.initdataConfigMap }}

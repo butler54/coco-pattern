@@ -1,0 +1,60 @@
+# The Trustee CVM: Trustee (KBS with its built-in Attestation Service) inside a
+# CoCo pod, unlocked by K-of-N Security Operators.
+#
+# This is additive to the pattern: the trustee-operator's Trustee keeps running
+# untouched. trustee-bootstrap owns KBS's whole state, so it cannot share a
+# deployment with the operator, which generates and reconciles that state.
+#
+# What the chart renders is static. Everything the CVM must not learn from the
+# cluster — the Ceremony Manifest, the Sealed Bundle, the KBS TLS key, the
+# resource policy and the Init-Data that pins all of it — is created before the
+# first sync by scripts/trustee-bootstrap-poc/materialise.sh. See README.md.
+
+# Pinned by digest (linux/amd64 — the image is built per arch by
+# butler54/containers' standard-ghcr workflow; this deployment is x86 only).
+# The Init-Data names both images, so a tag would make the measured digest
+# drift: change these only together with a new Init-Data.
+helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:03c15612b420ed03f0ea75b7d73f7e6856a29e4aaa820a218bac24556733a588
+kbsImage: ghcr.io/confidential-containers/key-broker-service:built-in-as-v0.22.0@sha256:c1960cb4df0b1bdc0e4309f97dc65b0a1a777a92dabb2211acb45542f906c625
+
+# SHA-256 of the Ceremony Manifest, in lowercase hex. The helper refuses any
+# manifest with another digest (its Init-Data pins this argument). The Key
+# Ceremony is a one-time event, so this value is a committed fixture.
+ceremonyManifestSha256: "77e65e644ec3006be8f1fd42dbb6ec78349c282d1e1ab3f87d192171aa161eb7"
+
+# CoCo runtime class. The CVM must be a confidential VM: bootstrap attestation
+# appraises this pod's TEE evidence.
+runtimeClassName: kata-cc
+# The guest unpacks both images into its own memory, and the KBS image does
+# not fit in the default 1 GiB.
+guestMemory: "2048"
+
+# ConfigMaps created out-of-band by materialise.sh. The chart never renders
+# them: two are untrusted (the helper verifies the manifest digest and each
+# Share names the bundle digest) and one is public.
+manifestConfigMap: trustee-ceremony-manifest
+bundleConfigMap: trustee-sealed-bundle
+initdataConfigMap: trustee-bootstrap-cvm-initdata
+
+helper:
+  # The relay endpoint Security Operators reach from their own machines. A
+  # Route cannot serve it: the pod stays Pending while the helper runs, and
+  # the router only sends traffic to Ready endpoints. A NodePort can.
+  port: 8090
+  nodePort: 30890
+  # Guest-loopback proxy the CDH reaches the Operator Verifier through.
+  proxyPort: 8081
+
+kbs:
+  port: 8080
+
+# Workloads use the cluster-internal Service name, which is what the sealed
+# certificate names. The Route is TLS passthrough and only for convenience:
+# its SNI never matches a cluster-internal name.
+route:
+  enabled: true
+
+global:
+  # Airgap mode comes from values-global.yaml; the default here is connected.
+  airgap: false
+  mirrorRegistry: ""

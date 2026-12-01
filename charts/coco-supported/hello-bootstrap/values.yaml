@@ -1,0 +1,41 @@
+# The workload half of the trustee-bootstrap POC: a CoCo pod that fetches one
+# secret from the Trustee CVM and serves it. The CVM's KBS resource policy
+# releases that secret only to this pod's Init-Data digest, which
+# scripts/trustee-bootstrap-poc/materialise.sh computes and seals into the
+# bundle — so "the same cluster's Trustee serves this workload" is an
+# attestation result, not a network reachability result.
+
+# Same images as the other workload charts, pinned by digest.
+image: registry.redhat.io/ubi9/httpd-24@sha256:68a91ff691092f455fea682330c499588747231c16516cd4f35aff821e6847f2
+# The init container only needs curl and the CDH socket.
+initImage: registry.access.redhat.com/ubi9/ubi@sha256:d23de56b875028e6e557a45a635792feecae22f74fe7794dba41198cae0cc16b
+
+runtimeClassName: kata-cc
+
+# Init-Data ConfigMap, created out-of-band by materialise.sh: it carries the
+# Trustee CVM's certificate as kbs_cert, so it cannot be rendered here.
+initdataConfigMap: initdata
+
+# The KBS resource the init container asks CDH for. repository/type/tag, as
+# KBS names them; it matches what materialise.sh seals into the bundle.
+resourcePath: default/hello/bootstrap
+
+# Trustee CVM endpoint, from the Trustee's sealed certificate. The Route is
+# TLS passthrough, so this name is the only one that validates.
+kbs:
+  name: trustee-bootstrap-kbs.trustee-bootstrap.svc
+  port: 8080
+  namespace: trustee-bootstrap
+  # Public certificate of the CVM's KBS, for the unlock gate below.
+  certConfigMap: trustee-bootstrap-kbs-cert
+
+unlockGate:
+  # Blocks this Application's first sync until the Trustee CVM is unlocked.
+  # Same shape as the pattern's wait-for-vault-unsealed job.
+  enabled: true
+  activeDeadlineSeconds: 7200
+  pollSeconds: 15
+
+global:
+  airgap: false
+  mirrorRegistry: ""

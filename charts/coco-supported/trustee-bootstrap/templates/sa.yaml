@@ -1,0 +1,22 @@
+{{- /*
+The KBS image runs as root (it sets no USER), and the helper publishes the
+unsealed tree as root so Trustee can read it. Same SCC grant as the other
+workload charts.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trustee-bootstrap-cvm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: trustee-bootstrap-cvm-privileged-scc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:privileged
+subjects:
+  - kind: ServiceAccount
+    name: trustee-bootstrap-cvm
+    namespace: {{ .Release.Namespace }}
