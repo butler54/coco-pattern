@@ -40,6 +40,9 @@ CVM_INITDATA_CM=${CVM_INITDATA_CM:-trustee-bootstrap-cvm-initdata}
 WORK_INITDATA_CM=${WORK_INITDATA_CM:-initdata}
 RVPS_CM=${RVPS_CM:-rvps-reference-values}
 RVPS_NS=${RVPS_NS:-trustee-operator-system}
+# Collected before the cluster exists (make collect-firmware-refvals); falls
+# back to the cluster's RVPS ConfigMap when absent.
+REFVALUES_FILE=${REFVALUES_FILE:-$HOME/.coco-pattern/firmware-reference-values.json}
 VALUES=$REPO_ROOT/charts/coco-supported/trustee-bootstrap/values.yaml
 POLICY=$REPO_ROOT/scripts/trustee-bootstrap-poc/agent-policy.rego
 
@@ -92,6 +95,16 @@ PY
 # impersonate Trustee. `seal` enforces this too.
 pki() {
     cp "$TB_SRC/deploy/examples/trustee-config/kbs.toml" "$TREE/kbs.toml"
+    # Collateral for the TDX verifier, stated rather than inherited from
+    # Trustee's compiled-in default (which is the same URL). An airgap
+    # deployment would use Trustee's file:// backend with the collaterals
+    # inside the tree; see the POC report.
+    cat >>"$TREE/kbs.toml" <<'EOF'
+
+[attestation_service.verifier_config.dcap_verifier]
+collateral_service = "https://api.trustedservices.intel.com/sgx/certification/v4/"
+tcb_update_type = "early"
+EOF
     if [ -f "$TREE/tls.key" ] && [ "${ROTATE_TLS:-0}" != 1 ]; then
         log "pki: reusing Trustee's TLS key and certificate"
         return
@@ -187,19 +200,44 @@ EOF
     log "workload init-data: $STATE/work-init.toml (sha256 $WORK_INIT_SHA)"
 }
 
-# Reference values come from the pattern's own RVPS: the same node, Kata and
-# firmware appraise the CVM as appraise the existing CoCo workloads, so the
-# pattern's values are the right ones. Copying them verbatim keeps this POC
-# from inventing a second measurement baseline.
+# Reference values come from the pattern's own collection: the same node, Kata
+# and firmware appraise the CVM as appraise the existing CoCo workloads, so
+# the pattern's values are the right ones. Two sources, in order:
+#   1. ~/.coco-pattern/firmware-reference-values.json — produced by
+#      `make collect-firmware-refvals` before the cluster exists. This is what
+#      makes a from-scratch deployment possible: the material can be sealed
+#      before the pattern's RVPS ConfigMap exists.
+#   2. the pattern's rvps-reference-values ConfigMap, already populated.
 reference_values() {
+    local needed="rtmr_1 rtmr_2 mr_td xfam"  # the tdx claim profile's values
+    if [ -f "$REFVALUES_FILE" ]; then
+        log "reference values: from $REFVALUES_FILE"
+        python3 - "$REFVALUES_FILE" "$TREE" $needed <<'PY'
+import json, sys
+path, tree, *needed = sys.argv[1:]
+values = json.load(open(path))
+missing = [n for n in needed if not values.get(n)]
+if missing:
+    sys.exit(f"{path} has no reference value for {', '.join(missing)}")
+for name in needed:
+    entry = {"version": "0.1.0", "name": name, "expiration": "2099-12-31T00:00:00Z",
+             "value": values[name]}
+    with open(f"{tree}/storage/reference_value/{name}", "w") as f:
+        json.dump(entry, f, sort_keys=True)
+with open(f"{tree}/../reference-values.json", "w") as f:
+    json.dump({n: values[n] for n in needed}, f, indent=2, sort_keys=True)
+    f.write("\n")
+print("\n".join(f"    {n} = {values[n][0][:32]}…" for n in needed))
+PY
+        return
+    fi
     log "reference values: from ConfigMap $RVPS_CM/$RVPS_NS"
-    python3 - "$TREE" "$RVPS_CM" "$RVPS_NS" <<'PY'
+    python3 - "$TREE" "$RVPS_CM" "$RVPS_NS" $needed <<'PY'
 import base64, json, subprocess, sys
-tree, cm, ns = sys.argv[1:4]
+tree, cm, ns, *needed = sys.argv[1:]
 raw = subprocess.check_output(
     ["oc", "get", "configmap", cm, "-n", ns, "-o", "jsonpath={.data.reference_value}"], text=True)
 entries = {name: json.loads(base64.b64decode(blob)) for name, blob in json.loads(raw).items()}
-needed = ["rtmr_1", "rtmr_2", "mr_td", "xfam"]  # the tdx claim profile's values
 missing = [n for n in needed if n not in entries]
 if missing:
     sys.exit(f"{cm}/{ns} has no reference value for {', '.join(missing)}")
@@ -213,9 +251,22 @@ print("\n".join(f"    {n} = {entries[n]['value'][0][:32]}…" for n in needed))
 PY
 }
 
+# The Attestation Service's EAR policy. Upstream's compiled-in default marks
+# TDX hardware affirming only when tcb_status is "UpToDate"; this lab's TCB is
+# "OutOfDate" (outstanding Intel advisories), so the default would make every
+# appraisal contraindicated. The policy below is the pattern's own TDX
+# decision, including its OutOfDate fallback. It is also what each Security
+# Operator's Operator Verifier runs (see the fork patch in POC-BUILD.md).
+as_policy() {
+    mkdir -p "$TREE/storage/attestation_service_policy"
+    cp "$REPO_ROOT/scripts/trustee-bootstrap-poc/as-policy.rego" \
+        "$TREE/storage/attestation_service_policy/default_cpu.rego"
+    log "as policy: storage/attestation_service_policy/default_cpu.rego"
+}
+
 # One resource, one rule: the secret is released only to a TEE whose evidence
 # the Attestation Service marked affirming and whose Init-Data digest is the
-# workload's. The AS default policy has already checked the reference values;
+# workload's. The AS policy below has already checked the reference values;
 # this adds the binding the pattern's own resource policy does not make.
 resource_policy() {
     local padded
@@ -346,6 +397,7 @@ pki
 write_cvm_initdata
 write_work_initdata
 reference_values
+as_policy
 resource_policy
 write_resource
 seal_bundle
