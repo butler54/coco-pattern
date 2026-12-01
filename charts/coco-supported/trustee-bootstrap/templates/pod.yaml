@@ -58,10 +58,6 @@ spec:
       ports:
         - name: kbs
           containerPort: {{ .Values.kbs.port }}
-      readinessProbe:
-        # KBS listens only after the unlock: this is what makes the pod Ready.
-        tcpSocket:
-          port: {{ .Values.kbs.port }}
       volumeMounts:
         - name: state
           mountPath: /trustee

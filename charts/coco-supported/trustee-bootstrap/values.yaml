@@ -28,6 +28,10 @@ runtimeClassName: kata-cc
 # The guest unpacks both images into its own memory, and the KBS image does
 # not fit in the default 1 GiB.
 guestMemory: "2048"
+# No readiness probe on purpose: a probe is an exec inside the guest, and the
+# Init-Data's Kata Agent policy denies exec (like the pattern's own workloads,
+# none of which probe). The pod is Ready only after its helper init container
+# has published the tree, so Ready already means "unlocked and serving".
 
 # ConfigMaps created out-of-band by materialise.sh. The chart never renders
 # them: two are untrusted (the helper verifies the manifest digest and each
