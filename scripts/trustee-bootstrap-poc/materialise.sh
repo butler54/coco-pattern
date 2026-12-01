@@ -35,6 +35,11 @@ KBS_PORT=${KBS_PORT:-8080}
 RESOURCE=${RESOURCE:-default/hello/bootstrap}
 THRESHOLD=${THRESHOLD:-2}
 HOLDERS=${HOLDERS:-alice,bob}
+# KBS's admin API mode. AuthenticatedAuthorization is what the upstream image
+# and `seal` expect by default; DenyAll is for the Red Hat build-of-trustee
+# image, which predates AuthenticatedAuthorization. DenyAll removes the admin
+# API entirely and needs no admin key; the CLI's POC branch accepts it.
+ADMIN_MODE=${ADMIN_MODE:-AuthenticatedAuthorization}
 CERT_CM=${CERT_CM:-trustee-bootstrap-kbs-cert}
 CVM_INITDATA_CM=${CVM_INITDATA_CM:-trustee-bootstrap-cvm-initdata}
 WORK_INITDATA_CM=${WORK_INITDATA_CM:-initdata}
@@ -90,6 +95,31 @@ PY
     log "pinned ceremonyManifestSha256 in ${VALUES#"$REPO_ROOT"/} — commit it"
 }
 
+# The admin mode is the one config key the two Trustee images disagree on: the
+# Red Hat build predates AuthenticatedAuthorization, so a tree sealed for the
+# upstream image cannot boot the downstream one. DenyAll needs no admin key.
+set_admin_mode() {
+    python3 - "$TREE/kbs.toml" "$ADMIN_MODE" <<'PY'
+import re, sys
+path, mode = sys.argv[1], sys.argv[2]
+out, skip = [], False
+for line in open(path).read().splitlines():
+    if line.startswith("[["):
+        skip = mode == "DenyAll" and line.startswith("[[admin.")
+        if skip:
+            continue
+    elif line.startswith("["):
+        skip = False
+    if skip:
+        continue
+    if re.match(r"^authorization_mode\s*=", line):
+        line = f'authorization_mode = "{mode}"'
+    out.append(line)
+open(path, "w").write("\n".join(out) + "\n")
+PY
+    log "admin mode: $ADMIN_MODE"
+}
+
 # Trustee's TLS certificate must name a host no public CA can certify: guests
 # pin it as kbs_cert, so a public name would let that CA's customers
 # impersonate Trustee. `seal` enforces this too.
@@ -105,6 +135,7 @@ pki() {
 collateral_service = "https://api.trustedservices.intel.com/sgx/certification/v4/"
 tcb_update_type = "early"
 EOF
+    set_admin_mode
     if [ -f "$TREE/tls.key" ] && [ "${ROTATE_TLS:-0}" != 1 ]; then
         log "pki: reusing Trustee's TLS key and certificate"
         return

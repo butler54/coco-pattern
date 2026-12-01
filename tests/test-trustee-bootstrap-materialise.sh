@@ -44,6 +44,13 @@ private_key = "/trustee/config/tls.key"
 certificate = "/trustee/config/tls.crt"
 [admin]
 authorization_mode = "AuthenticatedAuthorization"
+
+[[admin.authentication.bearer_jwt.identity_providers]]
+public_key_uri = "/trustee/config/admin.pub"
+
+[[admin.authorization.regex_acl.acls]]
+role = "admin"
+allowed_endpoints = "^/kbs/v0/.+$"
 [attestation_service]
 type = "coco_as_builtin"
 [storage_backend]
@@ -234,6 +241,17 @@ else
 fi
 KBS_HOST=other.svc RESEAL=1 "$SCRIPT" >/dev/null 2>&1
 verdict "RESEAL=1 re-seals" $?
+
+# F. the Red Hat image variant ----------------------------------------------
+ADMIN_MODE=DenyAll KBS_HOST=rh.svc RESEAL=1 "$SCRIPT" >/dev/null 2>&1
+verdict "the Red Hat variant seals" $?
+grep -q 'authorization_mode = "DenyAll"' "$STATE/tree/kbs.toml"
+verdict "DenyAll written as the admin mode" $?
+if grep -q 'bearer_jwt' "$STATE/tree/kbs.toml"; then
+    bad "the DenyAll tree still carries an admin authentication block"
+else
+    ok "DenyAll tree carries no admin authentication block"
+fi
 
 echo
 if [ "$fail" -ne 0 ]; then
