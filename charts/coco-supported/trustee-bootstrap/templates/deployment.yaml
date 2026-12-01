@@ -45,6 +45,11 @@ spec:
         # bundle into guest memory and exits; then Trustee starts.
         - name: bootstrap-helper
           image: {{ include "trustee-bootstrap.image" (dict "root" $ "image" .Values.helperImage) }}
+          {{- /* OCP 5.0 CRI-O guest-pull defect (issue #176): force the pull on
+                5.0 kata-cc*; everything else keeps the default. */}}
+          {{- if and (eq .Values.global.clusterVersion "5.0") (hasPrefix "kata-cc" (default "" .Values.runtimeClassName)) }}
+          imagePullPolicy: Always
+          {{- end }}
           args:
             - --manifest=/bootstrap/manifest/ceremony.json
             - --manifest-sha256={{ required "ceremonyManifestSha256: run scripts/trustee-bootstrap-poc/materialise.sh and commit the digest it prints" .Values.ceremonyManifestSha256 }}
@@ -71,6 +76,11 @@ spec:
       containers:
         - name: trustee
           image: {{ include "trustee-bootstrap.image" (dict "root" $ "image" .Values.kbsImage) }}
+          {{- /* OCP 5.0 CRI-O guest-pull defect (issue #176): force the pull on
+                5.0 kata-cc*; everything else keeps the default. */}}
+          {{- if and (eq .Values.global.clusterVersion "5.0") (hasPrefix "kata-cc" (default "" .Values.runtimeClassName)) }}
+          imagePullPolicy: Always
+          {{- end }}
           command:
             - /usr/local/bin/kbs
             - --config-file

@@ -34,6 +34,11 @@ spec:
         # Init-Data digest matches the bundle's resource policy.
         - name: fetch
           image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.initImage) }}
+          {{- /* OCP 5.0 CRI-O guest-pull defect (issue #176): force the pull on
+                5.0 kata-cc* and kata-remote; everything else keeps the default. */}}
+          {{- if and (eq .Values.global.clusterVersion "5.0") (or (hasPrefix "kata-cc" (default "" .Values.runtimeClassName)) (eq (default "" .Values.runtimeClassName) "kata-remote")) }}
+          imagePullPolicy: Always
+          {{- end }}
           command:
             - /bin/sh
             - -c
@@ -46,6 +51,11 @@ spec:
       containers:
         - name: httpd
           image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.image) }}
+          {{- /* OCP 5.0 CRI-O guest-pull defect (issue #176): force the pull on
+                5.0 kata-cc* and kata-remote; everything else keeps the default. */}}
+          {{- if and (eq .Values.global.clusterVersion "5.0") (or (hasPrefix "kata-cc" (default "" .Values.runtimeClassName)) (eq (default "" .Values.runtimeClassName) "kata-remote")) }}
+          imagePullPolicy: Always
+          {{- end }}
           ports:
             - name: http
               containerPort: 8080
