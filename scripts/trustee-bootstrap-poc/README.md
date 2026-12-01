@@ -55,9 +55,13 @@ git commit -am "chore(poc): pin ceremony manifest digest" && git push
 curl http://"$(oc get route hello-bootstrap -n hello-bootstrap -o jsonpath='{.spec.host}')"/secret.txt
 ```
 
-`materialise.sh` reads the TDX reference values from the pattern's own
-`rvps-reference-values` ConfigMap: same node, same Kata, same firmware, so the
-values that appraise the existing CoCo workloads appraise the CVM too.
+`materialise.sh` takes the TDX reference values from
+`~/.coco-pattern/firmware-reference-values.json` when it exists (that is what
+`make collect-firmware-refvals` writes before a cluster exists), and otherwise
+from the pattern's own `rvps-reference-values` ConfigMap: same node, same Kata,
+same firmware, so the values that appraise the existing CoCo workloads appraise
+the CVM too. Taking them from the collected file is what lets a from-scratch
+deployment seal its material before the pattern is installed.
 
 ## What the scripts keep, and where
 

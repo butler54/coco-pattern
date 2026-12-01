@@ -209,12 +209,14 @@ EOF
 #      before the pattern's RVPS ConfigMap exists.
 #   2. the pattern's rvps-reference-values ConfigMap, already populated.
 reference_values() {
-    local needed="rtmr_1 rtmr_2 mr_td xfam"  # the tdx claim profile's values
+    local needed # the tdx claim profile's values, as one space-separated list
+    needed="rtmr_1 rtmr_2 mr_td xfam"
     if [ -f "$REFVALUES_FILE" ]; then
         log "reference values: from $REFVALUES_FILE"
-        python3 - "$REFVALUES_FILE" "$TREE" $needed <<'PY'
+        python3 - "$REFVALUES_FILE" "$TREE" "$needed" <<'PY'
 import json, sys
-path, tree, *needed = sys.argv[1:]
+path, tree = sys.argv[1:3]
+needed = sys.argv[3].split()
 values = json.load(open(path))
 missing = [n for n in needed if not values.get(n)]
 if missing:
@@ -232,9 +234,10 @@ PY
         return
     fi
     log "reference values: from ConfigMap $RVPS_CM/$RVPS_NS"
-    python3 - "$TREE" "$RVPS_CM" "$RVPS_NS" $needed <<'PY'
+    python3 - "$TREE" "$RVPS_CM" "$RVPS_NS" "$needed" <<'PY'
 import base64, json, subprocess, sys
-tree, cm, ns, *needed = sys.argv[1:]
+tree, cm, ns = sys.argv[1:4]
+needed = sys.argv[4].split()
 raw = subprocess.check_output(
     ["oc", "get", "configmap", cm, "-n", ns, "-o", "jsonpath={.data.reference_value}"], text=True)
 entries = {name: json.loads(base64.b64decode(blob)) for name, blob in json.loads(raw).items()}
@@ -300,15 +303,36 @@ write_resource() {
     log "resource: $RESOURCE ($(stat -c %s "$TREE/storage/repository/$safe") bytes, value not printed)"
 }
 
+# Everything the bundle binds, as one digest: the workload Init-Data (the
+# resource policy carries its digest), the resource, the AS policy and the
+# reference values. Re-sealing with different inputs without telling anyone
+# would leave the CVM releasing a secret to evidence that can never match, so
+# a changed fingerprint is an error unless RESEAL=1.
+tree_fingerprint() {
+    {
+        echo "$WORK_INIT_SHA"
+        sha256sum "$TREE/storage/kbs/resource-policy.rego" \
+            "$TREE/storage/attestation_service_policy/default_cpu.rego" \
+            "$TREE"/storage/repository/* \
+            "$TREE"/storage/reference_value/*
+    } | sha256sum | cut -d' ' -f1
+}
+
 seal_bundle() {
+    local fingerprint
+    fingerprint=$(tree_fingerprint)
     if [ -f "$CARGO/bundle.age" ] && [ "${RESEAL:-0}" != 1 ]; then
-        BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
-        log "bundle: reusing $CARGO/bundle.age ($BUNDLE_SHA); RESEAL=1 re-seals"
-        return
+        if [ "$(cat "$CARGO/inputs.sha256" 2>/dev/null)" = "$fingerprint" ]; then
+            BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
+            log "bundle: reusing $CARGO/bundle.age ($BUNDLE_SHA); RESEAL=1 re-seals"
+            return
+        fi
+        die "the sealed inputs changed (Init-Data, resource, AS policy or reference values); re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"
     fi
     log "sealing"
     "$TB" seal --manifest "$STATE/ceremony/ceremony.json" --output "$CARGO/bundle.age" "$TREE" >"$CARGO/seal.out"
     BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
+    echo "$fingerprint" >"$CARGO/inputs.sha256"
     log "sealed: sha256 $BUNDLE_SHA ($(stat -c %s "$CARGO/bundle.age") bytes, cap 1048576)"
     cp "$TREE/tls.crt" "$CARGO/tls.crt"
 }
