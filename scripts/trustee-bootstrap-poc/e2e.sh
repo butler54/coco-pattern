@@ -65,7 +65,7 @@ wait_for_cvm() {
                     return 0
                 fi
             fi
-            [ "$phase" = Failed ] && die "the Trustee CVM pod failed; see oc describe pod -n $NS_TRUSTEE trustee-bootstrap-cvm"
+            [ "$phase" = Failed ] && die "the Trustee CVM pod failed; see oc describe pods -l app=trustee-bootstrap-cvm -n $NS_TRUSTEE"
         fi
         sleep 15
     done

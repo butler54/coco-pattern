@@ -86,11 +86,15 @@ for operator in ${OPERATORS//,/ }; do
         --share-file "$STATE/ceremony/$operator.share"
 done
 
-log "helper status after"
-"$TB" status --endpoint "$ENDPOINT"
+# All Shares accepted means the helper unseals, publishes and exits; its
+# endpoint disappears with it. A refusal here is the success path, so only
+# report what happened.
+if ! "$TB" status --endpoint "$ENDPOINT"; then
+    log "the helper is no longer answering: it published Trustee's tree and exited"
+fi
 
 log "waiting for Trustee to serve"
-oc wait --for=condition=Ready pod/trustee-bootstrap-cvm -n "$NS_TRUSTEE" --timeout=180s
+oc wait --for=condition=Available deployment/trustee-bootstrap-cvm -n "$NS_TRUSTEE" --timeout=180s
 
 log "hello-bootstrap"
 ROUTE=$(oc get route hello-bootstrap -n "$NS_WORK" -o jsonpath='{.spec.host}' 2>/dev/null || true)
