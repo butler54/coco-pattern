@@ -56,6 +56,15 @@ done
 ENDPOINT=${ENDPOINT:-http://$NODE_IP:$NODE_PORT}
 log "endpoint: $ENDPOINT (relay), bundle $BUNDLE_SHA"
 
+# The guest takes a minute to boot the helper and OVN-Kubernetes a moment to
+# program the NodePort: poll instead of failing on the first ECONNREFUSED.
+log "waiting for the helper to answer at $ENDPOINT"
+status_deadline=$((SECONDS + ${STATUS_TIMEOUT:-300}))
+until "$TB" status --endpoint "$ENDPOINT" >/dev/null 2>&1; do
+    [ $SECONDS -ge "$status_deadline" ] && die "the helper did not answer within ${STATUS_TIMEOUT:-300}s: check oc logs -n $NS_TRUSTEE trustee-bootstrap-cvm -c bootstrap-helper"
+    sleep 10
+done
+
 log "helper status before"
 "$TB" status --endpoint "$ENDPOINT"
 

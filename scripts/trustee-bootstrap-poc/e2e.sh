@@ -56,7 +56,9 @@ wait_for_cvm() {
     while [ $SECONDS -lt $deadline ]; do
         if oc get pod trustee-bootstrap-cvm -n "$NS_TRUSTEE" >/dev/null 2>&1; then
             local phase
-            phase=$(oc get pod trustee-bootstrap-cvm -n "$NS_TRUSTEE" -o jsonpath='{.status.phase}')
+            # The API can drop out mid-run (MCO reboots the node when kata is
+            # installed): never let that kill the orchestrator.
+            phase=$(oc get pod trustee-bootstrap-cvm -n "$NS_TRUSTEE" -o jsonpath='{.status.phase}' 2>/dev/null || true)
             if [ "$phase" = Pending ] || [ "$phase" = Running ]; then
                 if oc get service trustee-bootstrap-helper -n "$NS_TRUSTEE" >/dev/null 2>&1; then
                     log "CVM is up and locked (phase $phase); helper endpoint exists"
