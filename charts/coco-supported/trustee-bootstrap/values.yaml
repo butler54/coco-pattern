@@ -20,7 +20,7 @@
 # butler54/containers' standard-ghcr workflow; this deployment is x86 only).
 # The Init-Data names both images, so a tag would make the measured digest
 # drift: change these only together with a new Init-Data.
-helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:03c15612b420ed03f0ea75b7d73f7e6856a29e4aaa820a218bac24556733a588
+helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:eae74da8e0507d19889716d6fbe6a0bee6836186b2069955456562658cfcb69e
 kbsImage: image-registry.openshift-image-registry.svc:5000/trustee-bootstrap/trustee-rhel9:latest
 
 # SHA-256 of the Ceremony Manifest, in lowercase hex. The helper refuses any
