@@ -52,8 +52,9 @@ run stops at a gate: the digest the chart pins moved, so push it and re-run:
 git commit -am "chore(poc): pin ceremony manifest digest" && git push
 ./scripts/trustee-bootstrap-poc/e2e.sh   # materialise is a no-op now, then install, unlock, assert
 ```
-`e2e.sh unlock` re-runs only the ceremony, and serving *this* generation is
-success: the lifecycle entry point below, never a second terminal beside it.
+`e2e.sh unlock` re-runs only the ceremony. It refuses if the CVM is already
+serving: the ceremony cannot be replayed, so recreate the CVM first (see
+Lifecycle). Never run it beside the full flow.
 
 ## Limits worth stating
 
@@ -68,8 +69,8 @@ oc -n trustee-bootstrap rollout restart deployment/trustee-bootstrap-cvm
 ./scripts/trustee-bootstrap-poc/e2e.sh unlock
 oc -n hello-bootstrap rollout restart deployment/hello-bootstrap
 ```
-`unlock` only takes its already-serving shortcut for a pod created after the
-deployed bundle was written, so it waits for the restarted CVM rather than
+`unlock` only treats a pod created after the deployed bundle was written as
+"this generation", and otherwise refuses rather than guessing, so it waits for the restarted CVM rather than
 trusting the old one. Recollect reference values when firmware, kernel or Kata
 changes; collateral and the 365-day certificates are snapshots needing a
 refresh (a re-seal plus this rollout). "No egress" means **for collateral** only.
