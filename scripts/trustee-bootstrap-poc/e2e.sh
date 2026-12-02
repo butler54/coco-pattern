@@ -54,11 +54,15 @@ wait_for_cvm() {
     local deadline=$((SECONDS + INSTALL_TIMEOUT))
     log "waiting for the Trustee CVM to be scheduled and locked (up to $((INSTALL_TIMEOUT / 60)) min)"
     while [ $SECONDS -lt $deadline ]; do
-        if oc get pod trustee-bootstrap-cvm -n "$NS_TRUSTEE" >/dev/null 2>&1; then
+        # The CVM is a Deployment (a bare Pod is re-applied by every sync and
+        # Pods are immutable, so a sync used to replace it): look for the
+        # Deployment, then at the pod it owns.
+        if oc get deployment trustee-bootstrap-cvm -n "$NS_TRUSTEE" >/dev/null 2>&1; then
             local phase
             # The API can drop out mid-run (MCO reboots the node when kata is
             # installed): never let that kill the orchestrator.
-            phase=$(oc get pod trustee-bootstrap-cvm -n "$NS_TRUSTEE" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+            phase=$(oc get pod -l app=trustee-bootstrap-cvm -n "$NS_TRUSTEE" \
+                -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
             if [ "$phase" = Pending ] || [ "$phase" = Running ]; then
                 if oc get service trustee-bootstrap-helper -n "$NS_TRUSTEE" >/dev/null 2>&1; then
                     log "CVM is up and locked (phase $phase); helper endpoint exists"
