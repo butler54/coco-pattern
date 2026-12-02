@@ -31,8 +31,7 @@ spec:
       serviceAccountName: trustee-bootstrap-cvm
       automountServiceAccountToken: false
       initContainers:
-        # Collects the Shares through the relay, rebuilds the key, unseals the
-        # bundle into guest memory and exits; then Trustee starts.
+        # Shares in, key rebuilt, bundle unsealed into guest memory, exit.
         - name: bootstrap-helper
           # CoCo guests always pull: the guest image pull is measured, never cached.
           imagePullPolicy: Always
@@ -47,7 +46,7 @@ spec:
             - --owner-uid=0
             - --owner-gid=0
             - --listen=:{{ .Values.helper.port }}
-            - --proxy-port={{ .Values.helper.proxyPort }}
+            - --proxy-port=8081 # fixed contract: the Init-Data points CDH here
           ports:
             - name: helper
               containerPort: {{ .Values.helper.port }}
@@ -73,7 +72,7 @@ spec:
               value: {{ .Values.kbs.logLevel }}
           ports:
             - name: kbs
-              containerPort: {{ .Values.kbs.port }}
+              containerPort: 8080
           # KBS listens only after the unlock, and /healthz is served over the
           # sealed certificate (the kubelet probes the pod IP and does not
           # verify the certificate). This is what makes "Available" mean
@@ -81,7 +80,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /healthz
-              port: {{ .Values.kbs.port }}
+              port: 8080
               scheme: HTTPS
             periodSeconds: 5
             failureThreshold: 3

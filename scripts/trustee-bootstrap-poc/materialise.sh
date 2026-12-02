@@ -5,8 +5,9 @@
 # TOMLs, the CVM's resource policy, the tree's reference values and
 # collateral. Everything secret stays on this machine (the shares and the
 # plaintext tree at 0600; the ceremony key is never written at all);
-# re-running is idempotent, and changed inputs need RESEAL=1, which
-# invalidates every Operator Policy. Requires trustee-bootstrap (README.md), oc (logged in), openssl, python3.
+# re-running is idempotent, a purged tree republishes from the committed
+# generation, and changed inputs need RESEAL=1, which invalidates every
+# Operator Policy. Requires trustee-bootstrap (README.md), oc (logged in), openssl, python3.
 set -euo pipefail
 umask 077 # everything written here is operator material
 
@@ -33,14 +34,43 @@ log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { for c in "$@"; do command -v "$c" >/dev/null || die "missing $c"; done; }
 tighten_state() { chmod -R go-rwx "$STATE" 2>/dev/null || true; } # umask covers only this run
+PHASE=start PUBLISH_ONLY=0 TREE_EXISTED=1
+
+# PURGE_PLAINTEXT=1 says "no plaintext on disk": a generation that did not
+# commit is scratch, so a failed run removes what it created. A run that only
+# failed to publish keeps its tree — the cluster still needs those bytes.
+purge_failed_run() {
+    local rc=$?
+    if [ "$rc" -eq 0 ] || [ "$PHASE" != generate ] || [ "$TREE_EXISTED" != 0 ] ||
+        [ "${PURGE_PLAINTEXT:-0}" != 1 ]; then
+        return 0
+    fi
+    rm -rf "$TREE" "$STAGE"
+    printf 'purged: the plaintext this failed run created\n' >&2
+    return 0
+}
+trap purge_failed_run EXIT
 
 preflight() {
     need oc openssl python3 base64 sha256sum
     [ -x "$TB" ] || die "no trustee-bootstrap at $TB (see $POC/README.md)"
     [ -f "$TB_SRC/deploy/examples/trustee-config/kbs.toml" ] || die "no trustee-bootstrap source at $TB_SRC"
     [ -f "$REFVALUES_FILE" ] || die "no $REFVALUES_FILE (run: make collect-firmware-refvals)"
-    [ -n "$FMSPC" ] || die "set FMSPC to this platform's PCK FMSPC (12 hex digits, e.g. B0C06F000000): it is a tcbinfos[].fmspc in the collateral, and the PCK certificate inside any TDX quote"
     oc whoami >/dev/null || die "oc is not logged in"
+    if [ -e "$TREE" ]; then TREE_EXISTED=1; else TREE_EXISTED=0; fi
+    # A purged generation is still the generation the cluster names: republish
+    # the committed cargo and Init-Data instead of regenerating PKI that would
+    # fingerprint differently and need RESEAL=1 (R04). RESEAL=1 asks for a new
+    # generation, which needs the plaintext again.
+    if [ "$TREE_EXISTED" = 0 ] && [ "${RESEAL:-0}" != 1 ] && [ -s "$CARGO/generation" ] &&
+        [ -s "$CARGO/bundle.age" ] && [ -s "$CARGO/tls.crt" ] && [ -s "$STATE/cvm-init.toml" ] &&
+        [ -s "$STATE/work-init.toml" ] && [ -s "$STATE/reference-values.json" ]; then
+        PUBLISH_ONLY=1
+        log "publish-only: $TREE is purged and the generation is committed; republishing it unchanged"
+        tighten_state
+        return
+    fi
+    [ -n "$FMSPC" ] || die "set FMSPC to this platform's PCK FMSPC (12 hex digits, e.g. B0C06F000000): it is a tcbinfos[].fmspc in the collateral, and the PCK certificate inside any TDX quote"
     mkdir -p "$TREE/storage/kbs" "$TREE/storage/repository" "$TREE/storage/reference_value" "$CARGO"
     tighten_state
 }
@@ -49,15 +79,19 @@ preflight() {
 # chart pins the manifest digest (the helper checks it): committing it is
 # the channel the cluster host cannot change.
 key_ceremony() {
-    local dir=$STATE/ceremony holders
+    local dir=$STATE/ceremony holders reason
     holders=$(printf '%s,' "${ROSTER[@]}")
     if [ -f "$dir/ceremony.json" ]; then
-        ceremony_ok "$dir" || die "the ceremony in $dir is incomplete or not 2-of-2 (${ROSTER[*]}); move $dir aside (do not delete it) and re-run"
+        if ! reason=$(ceremony_ok "$dir"); then
+            die "the ceremony in $dir is incomplete or not 2-of-2 (${ROSTER[*]}): $reason; move $dir aside (do not delete it) and re-run"
+        fi
     else
         log "key ceremony: K=2 of N=${ROSTER[*]}"
         mkdir -p "$dir"
         "$TB" ceremony split --threshold 2 --holders "${holders%,}" --out-dir "$dir"
-        ceremony_ok "$dir" || die "the ceremony split in $dir is incomplete; move $dir aside (do not delete it) and re-run"
+        if ! reason=$(ceremony_ok "$dir"); then
+            die "the ceremony split in $dir is incomplete or not 2-of-2 (${ROSTER[*]}): $reason; move $dir aside (do not delete it) and re-run"
+        fi
     fi
     MANIFEST_SHA=$(sha256sum "$dir/ceremony.json" | cut -d' ' -f1)
     sed -i "s/^ceremonyManifestSha256: .*/ceremonyManifestSha256: \"$MANIFEST_SHA\"/" "$VALUES"
@@ -65,17 +99,47 @@ key_ceremony() {
 }
 
 # The CLI writes the manifest before the shares, so a manifest alone is not a
-# ceremony and cannot unlock the bundle.
+# ceremony and cannot unlock the bundle. The manifest is the whole roster,
+# though: a 2-of-3, another holder set or shares from another key all pass a
+# file-existence check and then seal to a recipient the shares do not match.
+# Prints why the ceremony is unusable; succeeds silently when it is usable.
 ceremony_ok() {
-    local dir=$1 h
-    [ -s "$dir/ceremony.json" ] || return 1
-    for h in "${ROSTER[@]}"; do [ -s "$dir/$h.share" ] || return 1; done
-    python3 - "$dir/ceremony.json" <<'PY'
+    local dir=$1 h reason
+    [ -s "$dir/ceremony.json" ] || { echo "no ceremony.json"; return 1; }
+    for h in "${ROSTER[@]}"; do [ -s "$dir/$h.share" ] || { echo "no $h.share"; return 1; }; done
+    reason=$(python3 - "$dir" "${ROSTER[@]}" <<'PY'
 import json, sys
-doc = json.load(open(sys.argv[1]))
+d, roster = sys.argv[1], sys.argv[2:]
+def bad(msg):
+    print(msg)
+    sys.exit(0)
+def load(path, what):
+    try:
+        return json.load(open(path))
+    except Exception as e:
+        bad(f"{what} does not parse: {e}")
+doc = load(f"{d}/ceremony.json", "ceremony.json")
 if doc.get("threshold") != 2:
-    sys.exit(f"threshold is {doc.get('threshold')}, not 2")
+    bad(f"threshold is {doc.get('threshold')}, not 2")
+shares = doc.get("shares")
+if not isinstance(shares, list) or len(shares) != 2:
+    bad(f"the manifest lists {len(shares) if isinstance(shares, list) else 'no'} shares, not exactly 2")
+if [s.get("index") for s in shares] != [1, 2]:
+    bad(f"the manifest share indices are {[s.get('index') for s in shares]}, not [1, 2]")
+if [s.get("holder") for s in shares] != roster:
+    bad(f"the manifest holders are {[s.get('holder') for s in shares]}, not {roster}")
+commitments = [s.get("commitment") for s in shares]
+if any(not isinstance(c, str) or not c for c in commitments) or len(set(commitments)) != 2:
+    bad("the manifest does not carry two distinct non-empty share commitments")
+for i, h in enumerate(roster):
+    share = load(f"{d}/{h}.share", f"{h}.share")
+    if share.get("index") != shares[i]["index"]:
+        bad(f"{h}.share is index {share.get('index')}, the manifest {shares[i]['index']}")
+    if share.get("key_id") != doc.get("key_id"):
+        bad(f"{h}.share names key {share.get('key_id')}, the manifest {doc.get('key_id')}")
 PY
+)
+    [ -z "$reason" ] || { printf '%s\n' "$reason"; return 1; }
 }
 
 # The CVM's verifier reads collaterals from this file (pki points kbs.toml
@@ -233,30 +297,58 @@ commit_state() {
 # through the resource policy); a changed one is an error unless RESEAL=1.
 # The generation commits in one step — bundle, certificate, and the metadata
 # naming both — so a crash cannot pair a new bundle with old inputs.
-seal_bundle() {
-    local fingerprint want_in want_bundle
-    fingerprint=$(find "$TREE" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
-    if [ -f "$CARGO/generation" ] && [ "${RESEAL:-0}" != 1 ]; then
-        want_in=$(awk '$1 == "inputs" {print $2}' "$CARGO/generation")
-        want_bundle=$(awk '$1 == "bundle" {print $2}' "$CARGO/generation")
-        if [ "$want_in" = "$fingerprint" ] && [ -f "$CARGO/bundle.age" ] &&
-            [ "$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)" = "$want_bundle" ]; then
-            BUNDLE_SHA=$want_bundle
-            log "bundle: reusing $CARGO/bundle.age (sha256 $BUNDLE_SHA); RESEAL=1 re-seals"
-            return
-        fi
+tree_fingerprint() { find "$TREE" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }
+gen_field() { awk -v k="$1" '$1 == k {print $2}' "$CARGO/generation"; }
+
+# What a generation *is*: the tree's fingerprint, the ceremony manifest (its
+# recipient decrypts the bundle) and the bundle digest. All three are compared:
+# a ceremony moved aside and re-split produces a new recipient, and reusing the
+# old ciphertext would publish a bundle the new shares cannot decrypt (R03).
+# A purged tree leaves nothing to fingerprint, so the recorded one stands.
+check_generation() {
+    local want_in want_bundle want_cer
+    want_in=$(gen_field inputs)
+    want_bundle=$(gen_field bundle)
+    want_cer=$(gen_field ceremony)
+    if [ "$want_cer" != "$MANIFEST_SHA" ]; then
+        die "the ceremony manifest changed since this generation was sealed (recorded ${want_cer:-nothing}, now $MANIFEST_SHA), so the ciphertext is for another recipient; re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"
+    fi
+    if [ ! -s "$CARGO/bundle.age" ] || [ "$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)" != "$want_bundle" ]; then
         die "the sealed inputs or the committed bundle changed; re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"
+    fi
+    if [ -n "${1:-}" ] && [ "$want_in" != "$1" ]; then
+        die "the sealed inputs or the committed bundle changed; re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"
+    fi
+    BUNDLE_SHA=$want_bundle
+}
+
+seal_bundle() {
+    local fingerprint
+    fingerprint=$(tree_fingerprint)
+    if [ -f "$CARGO/generation" ] && [ "${RESEAL:-0}" != 1 ]; then
+        check_generation "$fingerprint"
+        log "bundle: reusing $CARGO/bundle.age (sha256 $BUNDLE_SHA); RESEAL=1 re-seals"
+        return
     fi
     "$TB" seal --manifest "$STATE/ceremony/ceremony.json" --output "$CARGO/.bundle.age.tmp" "$TREE" >"$CARGO/seal.out"
     [ -s "$CARGO/.bundle.age.tmp" ] || die "seal produced no bundle"
     BUNDLE_SHA=$(sha256sum "$CARGO/.bundle.age.tmp" | cut -d' ' -f1)
     cp "$TREE/tls.crt" "$CARGO/.tls.crt.tmp"
-    printf 'inputs %s\nbundle %s\n' "$fingerprint" "$BUNDLE_SHA" >"$CARGO/.generation.tmp"
+    printf 'inputs %s\nceremony %s\nbundle %s\n' "$fingerprint" "$MANIFEST_SHA" "$BUNDLE_SHA" >"$CARGO/.generation.tmp"
     mv -f "$CARGO/.tls.crt.tmp" "$CARGO/tls.crt"
     mv -f "$CARGO/.bundle.age.tmp" "$CARGO/bundle.age"
     mv -f "$CARGO/.generation.tmp" "$CARGO/generation" # the commit: metadata last
     tighten_state # `seal` may run with a different umask
     log "sealed: sha256 $BUNDLE_SHA ($(stat -c %s "$CARGO/bundle.age") bytes)"
+}
+
+# R04: with the tree purged there is no PKI to regenerate and nothing to seal.
+# The committed generation is authoritative: verify the ceremony and the bundle
+# digest, then publish those exact bytes (and read them back).
+adopt_generation() {
+    check_generation
+    WORK_INIT_SHA=$(sha256sum "$STATE/work-init.toml" | cut -d' ' -f1)
+    log "publish-only: committed generation bundle sha256 $BUNDLE_SHA, workload init-data sha256 $WORK_INIT_SHA"
 }
 
 # Opt-in, and only after the cluster stores the bundle: the tree is plaintext
@@ -273,9 +365,12 @@ purge_plaintext() {
 publish() {
     local ns size
     size=$(stat -c %s "$CARGO/bundle.age")
-    # A 1 MiB ConfigMap holds ~700 kB in base64: fail before touching the
-    # published copy, which a new CVM still needs.
-    [ "$size" -le 700000 ] || die "the sealed bundle is $size bytes, over the 700000 a ConfigMap can carry; collect less collateral or re-seal"
+    # Server-side apply stores the object itself (no
+    # last-applied-configuration annotation), so the binding limit is the
+    # ConfigMap's 1048576 bytes plus base64's 4/3; 700000 leaves room for the
+    # object envelope. A client-side apply would cap the annotation at 262144.
+    [ "$size" -le 700000 ] ||
+        die "the sealed bundle is $size bytes, over the 700000-byte cap: base64 needs $(( (size + 2) * 4 / 3 )) of a ConfigMap's 1048576 bytes; collect less collateral or re-seal"
     for ns in "$NS_TRUSTEE" "$NS_WORK"; do
         oc get namespace "$ns" >/dev/null 2>&1 || oc create namespace "$ns" >/dev/null
     done
@@ -288,9 +383,15 @@ publish() {
     assert_stored_bundle
 }
 
-# Create-or-update in place: a delete first would drop the last usable copy.
+# Create-or-update in place, server-side: a delete first would drop the last
+# usable copy, and a client-side apply would store the object in
+# kubernetes.io/last-applied-configuration, which is capped at 262144 bytes —
+# smaller than the bundle (R22). Forcing conflicts is safe because this script
+# is the only writer of these ConfigMaps, and it is what upgrades objects the
+# earlier client-side apply created (that field manager would otherwise win).
 publish_cm() {
-    oc create configmap "$2" -n "$1" --from-file="$3" --dry-run=client -o yaml | oc apply -f - >/dev/null
+    oc create configmap "$2" -n "$1" --from-file="$3" --dry-run=client -o yaml |
+        oc apply --server-side=true --force-conflicts=true -f - >/dev/null
 }
 
 # The cluster must store the bytes that were sealed, not something near them.
@@ -309,7 +410,7 @@ print(hashlib.sha256(raw).hexdigest())')
 # io.katacontainers.config.hypervisor.cc_init_data; the sibling keys are the
 # pattern's convention.
 publish_initdata() {
-    python3 - "$1" "$2" "$3" <<'PY' | oc apply -f -
+    python3 - "$1" "$2" "$3" <<'PY' | oc apply --server-side=true --force-conflicts=true -f -
 import base64, gzip, json, sys, tomllib
 ns, name, path = sys.argv[1:4]
 raw = open(path, "rb").read()
@@ -324,11 +425,18 @@ PY
 }
 
 preflight
-key_ceremony
-pki
-build_tree
-seal_bundle
-commit_state
+if [ "$PUBLISH_ONLY" = 1 ]; then
+    key_ceremony
+    adopt_generation
+else
+    PHASE=generate # a failure here leaves only this run's plaintext behind
+    key_ceremony
+    pki
+    build_tree
+    seal_bundle
+    commit_state
+fi
+PHASE=publish
 publish
 purge_plaintext
 log "material ready"

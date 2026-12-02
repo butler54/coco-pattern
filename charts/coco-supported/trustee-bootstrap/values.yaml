@@ -15,10 +15,6 @@ ceremonyManifestSha256: "77e65e644ec3006be8f1fd42dbb6ec78349c282d1e1ab3f87d19217
 runtimeClassName: kata-cc
 # The guest unpacks both images into its own memory; the KBS image does not fit in 1 GiB.
 guestMemory: "2048"
-# No readiness probe on purpose: a probe execs inside the guest and the
-# Init-Data's Kata Agent policy denies exec. The pod is Ready only after the
-# helper published the tree, so Ready already means "unlocked and serving".
-
 # Created out of band by materialise.sh; two are untrusted by design (the
 # helper verifies the manifest digest, each Share names the bundle digest).
 manifestConfigMap: trustee-ceremony-manifest
@@ -30,7 +26,6 @@ helper:
   # routers only reach Ready endpoints.
   port: 8090
   nodePort: 30890
-  proxyPort: 8081 # guest-loopback proxy the CDH reaches the Operator Verifier through
 
 kbs:
   port: 8080

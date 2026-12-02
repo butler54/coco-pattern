@@ -20,7 +20,7 @@ spec:
       labels:
         app: hello-bootstrap
       annotations:
-        # Kyverno injects this ConfigMap's Init-Data into the pod.
+        # Kyverno injects this ConfigMap's Init-Data at admission.
         coco.io/initdata-configmap: {{ .Values.initdataConfigMap }}
         io.katacontainers.config.runtime.create_container_timeout: "900"
     spec:
@@ -39,7 +39,7 @@ spec:
             - /bin/sh
             - -c
             - >
-              curl -sf http://127.0.0.1:8006/cdh/resource/{{ .Values.resourcePath }}
+              curl -sf http://127.0.0.1:8006/cdh/resource/default/hello/bootstrap
               -o /var/www/html/secret.txt
           volumeMounts:
             - name: shared-volume

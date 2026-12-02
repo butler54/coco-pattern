@@ -35,6 +35,12 @@ INSTALL_TIMEOUT=${INSTALL_TIMEOUT:-5400}
 # Every network call is bounded: an endpoint that accepts TCP and never
 # answers must not outlive the overall deadline around it.
 STATUS_TIMEOUT=30 APPROVE_TIMEOUT=180 CVM_WAIT=300 SERVE_WAIT=900
+# Per-call caps inside the serving check. Each call actually gets the smaller
+# of its own cap and what is left of the caller's deadline, so a handshake
+# that accepts TCP and stalls ends in a retry, never in a hang (N01).
+NET_API_TIMEOUT=30 NET_TLS_TIMEOUT=15 NET_HTTP_TIMEOUT=15
+BUNDLE_CM=trustee-sealed-bundle # the published bundle: the generation's bytes
+STOP_GRACE=${STOP_GRACE:-10}    # SIGTERM -> SIGKILL grace for the installer group
 LOG=${LOG:-$STATE/e2e-$(date -u +%Y%m%dT%H%M%SZ).log}
 
 log() { printf '==> %s\n' "$*"; }
@@ -55,6 +61,7 @@ assert_connected() {
 
 preflight() {
     need oc; need podman; need openssl; need git
+    need python3; need setsid; need timeout
     oc whoami >/dev/null || die "oc is not logged in"
     [ -x "$TB" ] || die "no trustee-bootstrap at $TB (see scripts/trustee-bootstrap-poc/README.md)"
     grep -qx '  clusterGroupName: baremetal' "$REPO_ROOT/values-global.yaml" ||
@@ -63,52 +70,174 @@ preflight() {
     mkdir -p "$STATE"
 }
 
-# --- is this generation already unlocked and serving? --------------------
-# The workload namespace's trustee-bootstrap-kbs-cert ConfigMap holds the
-# public half of the certificate inside the sealed bundle, so a KBS that
-# answers /healthz with it is serving *this* materialisation's tree and has
-# therefore been unlocked.
+# --- is *this generation* unlocked and serving? ---------------------------
+# A published certificate is not evidence of a generation: an ordinary re-seal
+# reuses the TLS key, so the old pod from before a `rollout restart` answers
+# with exactly the same certificate. Identity is two independent facts, both
+# checked before the already-serving shortcut is allowed:
+#   1. the bytes the cluster stores in the trustee-sealed-bundle ConfigMap hash
+#      to the `bundle` digest recorded in $STATE/cargo/generation; and
+#   2. every trustee-bootstrap CVM pod was created no earlier than the last
+#      write of that ConfigMap (`metadata.managedFields[].time`, which
+#      server-side apply refreshes on every publish — `creationTimestamp` only
+#      records the create, so it cannot show a re-seal).
+# The CVM Deployment's rollout must also have settled, otherwise a restart that
+# has not replaced its pod would be judged. The workload's availability is
+# never evidence of a new generation: the no-Route fallback below runs only
+# after these checks pass.
+
+# Reports why the last check answered no, so a repeated 15s poll logs once.
+SERVE_WHY=""
+
+# The smaller of a per-call cap and the caller's remaining budget (N01).
+cap() { local n=$1; [ "${2:-$1}" -lt "$n" ] && n=${2:-$1}; [ "$n" -ge 1 ] || n=1; printf '%s' "$n"; }
+left_of() { local left=$(($1 - SECONDS)); [ "$left" -ge 1 ] && printf '%s' "$left" || printf 1; }
+# A bounded `oc`: every call in this section is a network call.
+oc_q() {
+    local deadline=$1; shift
+    timeout "$(cap "$NET_API_TIMEOUT" "$(left_of "$deadline")")" oc "$@"
+}
+
+gen_field() { awk -v k="$1" '$1 == k { print $2 }' "$STATE/cargo/generation" 2>/dev/null; }
+
+# (1) the deployed bundle is this generation's, and (2) no CVM pod predates it.
+cvm_generation_ready() {
+    local deadline=$1 want bundle=$STATE/.serving-bundle.json pods=$STATE/.serving-pods.json
+    want=$(gen_field bundle)
+    if [ -z "$want" ]; then
+        SERVE_WHY="no recorded generation in $STATE/cargo/generation: run materialise.sh here"
+        return 1
+    fi
+    oc_q "$deadline" -n "$NS_TRUSTEE" get configmap "$BUNDLE_CM" -o json >"$bundle" 2>/dev/null || {
+        SERVE_WHY="the deployed bundle could not be read"
+        return 1
+    }
+    oc_q "$deadline" -n "$NS_TRUSTEE" get pods -l app=trustee-bootstrap-cvm -o json >"$pods" 2>/dev/null || {
+        SERVE_WHY="the CVM pods could not be read"
+        return 1
+    }
+    if SERVE_WHY=$(python3 - "$bundle" "$pods" "$want" <<'PY'
+import base64, hashlib, json, sys
+from datetime import datetime
+
+def epoch(ts):
+    return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
+
+def stored_bundle(cm):
+    blob = (cm.get("binaryData") or {}).get("bundle.age")
+    raw = base64.b64decode(blob) if blob is not None else (cm.get("data") or {}).get("bundle.age", "").encode()
+    return hashlib.sha256(raw).hexdigest()
+
+def last_write(cm):
+    meta = cm.get("metadata") or {}
+    times = [f["time"] for f in meta.get("managedFields") or [] if f.get("time")]
+    return max(epoch(t) for t in times) if times else epoch(meta["creationTimestamp"])
+
+cm = json.load(open(sys.argv[1]))
+if stored_bundle(cm) != sys.argv[3]:
+    print("the deployed bundle is not this generation's")
+    sys.exit(1)
+stamp = last_write(cm)
+items = (json.load(open(sys.argv[2]))).get("items") or []
+if not items:
+    print("no Trustee CVM pod exists")
+    sys.exit(1)
+if min(epoch(p["metadata"]["creationTimestamp"]) for p in items) < stamp:
+    print("a Trustee CVM pod predates the deployed bundle: it cannot be unlocked for this generation")
+    sys.exit(1)
+PY
+    ); then
+        SERVE_WHY=""
+        return 0
+    fi
+    return 1
+}
+
+cvm_settled() {
+    local deadline=$1 out gen="" obs="" replicas="" updated=""
+    # `oc jsonpath` writes no trailing newline, so `read` reports EOF even when
+    # it filled every field: capture first, then split.
+    out=$(oc_q "$deadline" -n "$NS_TRUSTEE" get deployment trustee-bootstrap-cvm \
+        -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.spec.replicas} {.status.updatedReplicas}' 2>/dev/null) || out=""
+    if [ -z "$out" ]; then
+        SERVE_WHY="the CVM Deployment could not be read"
+        return 1
+    fi
+    read -r gen obs replicas updated <<<"$out" || true
+    if [ -z "$gen" ] || [ "$gen" != "${obs:-}" ]; then
+        SERVE_WHY="the CVM rollout is not observed yet (generation ${gen:-?}, observed ${obs:-none})"
+        return 1
+    fi
+    if [ "${updated:-0}" -lt "${replicas:-1}" ]; then
+        SERVE_WHY="the CVM rollout has not replaced every pod yet (${updated:-0}/${replicas:-1} updated)"
+        return 1
+    fi
+}
 
 cvm_available() {
-    [ "$(oc get deployment trustee-bootstrap-cvm -n "$NS_TRUSTEE" \
-        -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = True ]
+    local deadline=$1
+    [ "$(oc_q "$deadline" get deployment trustee-bootstrap-cvm -n "$NS_TRUSTEE" \
+        -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = True ] ||
+        { SERVE_WHY="the Trustee CVM Deployment is not Available"; return 1; }
 }
 
 kbs_serving() {
-    local cert=$STATE/.kbs-cert.pem host served
-    cvm_available || return 1
-    oc -n "$NS_WORK" get configmap trustee-bootstrap-kbs-cert \
-        -o jsonpath='{.data.tls\.crt}' >"$cert" 2>/dev/null && [ -s "$cert" ] || return 1
-    host=$(oc get route trustee-bootstrap-kbs -n "$NS_TRUSTEE" -o jsonpath='{.spec.host}' 2>/dev/null || true)
+    local deadline=${1:-$((SECONDS + STATUS_TIMEOUT))} cert=$STATE/.kbs-cert.pem host served
+    SERVE_WHY=""
+    cvm_generation_ready "$deadline" || return 1
+    cvm_settled "$deadline" || return 1
+    cvm_available "$deadline" || return 1
+    oc_q "$deadline" -n "$NS_WORK" get configmap trustee-bootstrap-kbs-cert \
+        -o jsonpath='{.data.tls\.crt}' >"$cert" 2>/dev/null && [ -s "$cert" ] ||
+        { SERVE_WHY="the published certificate could not be read"; return 1; }
+    host=$(oc_q "$deadline" get route trustee-bootstrap-kbs -n "$NS_TRUSTEE" -o jsonpath='{.spec.host}' 2>/dev/null || true)
     if [ -n "$host" ]; then
         # The Route is passthrough and its host is not in the certificate
         # (`seal` refuses a name a public CA could certify), so curl cannot
         # check the hostname: compare the served leaf with the published
         # certificate first, then ask /healthz with that identity established.
-        served=$(openssl s_client -connect "$host:443" -servername "$host" </dev/null 2>/dev/null |
-            openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)
-        [ "$served" = "$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null)" ] || return 1
-        curl -fsS -k -m "$STATUS_TIMEOUT" "https://$host/healthz" >/dev/null 2>&1
-        return
+        # Both calls are bounded, and each by what is left of the deadline. The
+        # handshake writes to a file rather than a pipe: a timed-out `openssl`
+        # whose child still holds the pipe would keep this wait open (N01).
+        timeout "$(cap "$NET_TLS_TIMEOUT" "$(left_of "$deadline")")" \
+            openssl s_client -connect "$host:443" -servername "$host" </dev/null \
+            >"$STATE/.served-cert.pem" 2>/dev/null || true
+        served=$(openssl x509 -in "$STATE/.served-cert.pem" -noout -fingerprint -sha256 2>/dev/null || true)
+        if [ "$served" != "$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null)" ]; then
+            SERVE_WHY="the served certificate is not the published one"
+            return 1
+        fi
+        local health
+        health=$(cap "$NET_HTTP_TIMEOUT" "$(left_of "$deadline")")
+        timeout "$health" curl -fsS -k -m "$health" "https://$host/healthz" >/dev/null 2>&1 ||
+            { SERVE_WHY="/healthz did not answer with this generation's certificate"; return 1; }
+        return 0
     fi
     # Without the Route nothing on this machine reaches the KBS. The
     # workload's own sync gate curls this same certificate against the
     # in-cluster hostname before the workload may deploy, so an Available
-    # workload is the remaining proof — weaker: no certificate is compared.
-    log "no Route for the KBS: relying on the workload's unlock gate (certificate not compared)"
-    oc get deployment hello-bootstrap -n "$NS_WORK" \
-        -o jsonpath='{.status.availableReplicas}' 2>/dev/null | grep -qx '[1-9]'
+    # workload is the remaining proof — weaker (no certificate is compared),
+    # but still only accepted for a generation the two checks above confirmed.
+    log "no Route for the KBS: the generation checks passed, relying on the workload's unlock gate"
+    oc_q "$deadline" get deployment hello-bootstrap -n "$NS_WORK" \
+        -o jsonpath='{.status.availableReplicas}' 2>/dev/null | grep -qx '[1-9]' ||
+        { SERVE_WHY="the workload is not Available (no Route to compare a certificate on)"; return 1; }
 }
 
 wait_serving() {
-    local deadline=$((SECONDS + SERVE_WAIT))
-    log "waiting up to $((SERVE_WAIT / 60)) min for Trustee to serve (the guest unpacks the KBS image, ~10 min on this platform)"
+    local deadline=$((SECONDS + SERVE_WAIT)) noted=""
+    log "waiting up to $((SERVE_WAIT / 60)) min for this generation to serve (the guest unpacks the KBS image, ~10 min on this platform)"
     while [ $SECONDS -lt "$deadline" ]; do
-        if kbs_serving; then
-            log "Trustee is serving the published certificate"
+        if kbs_serving "$deadline"; then
+            log "Trustee is serving this generation's bundle and certificate"
             return 0
         fi
-        sleep 15
+        # Report a change of reason, not the same line every 15 seconds.
+        if [ "$SERVE_WHY" != "$noted" ]; then
+            log "not serving yet: ${SERVE_WHY:-no answer}"
+            noted=$SERVE_WHY
+        fi
+        sleep "$(cap 15 "$(left_of "$deadline")")"
     done
     return 1
 }
@@ -133,17 +262,36 @@ sys.exit(0 if int(sys.argv[3]) in accepted else 1)
 PY
 }
 
+# A `rollout restart` returns before its replacement exists; the old pod would
+# answer for the previous generation, so the requested rollout must be observed
+# and complete before the ceremony decides anything (R11).
+wait_cvm_rollout() {
+    local deadline=$((SECONDS + CVM_WAIT))
+    log "waiting up to $((CVM_WAIT / 60)) min for the Trustee CVM rollout to settle"
+    while [ $SECONDS -lt "$deadline" ]; do
+        cvm_settled "$((SECONDS + STATUS_TIMEOUT))" && return 0
+        sleep 5
+    done
+    die "the Trustee CVM rollout did not settle within ${CVM_WAIT}s: ${SERVE_WHY:-no answer} — oc -n $NS_TRUSTEE rollout status deployment/trustee-bootstrap-cvm"
+}
+
 # The Unlock Ceremony. The helper Service exists from the moment the
 # trustee-bootstrap Application syncs; the guest then takes a minute to boot
 # the helper and OVN-Kubernetes a moment to program the NodePort, so poll.
 unlock() {
     local bundle_sha node_ip port endpoint status_json already boot operator index attempt
+    oc get deployment trustee-bootstrap-cvm -n "$NS_TRUSTEE" >/dev/null 2>&1 ||
+        die "no Trustee CVM Deployment in $NS_TRUSTEE: install the pattern first (README, Deploy)"
+    wait_cvm_rollout
     # An already unlocked, still serving generation is success, not failure:
     # the ceremony cannot be repeated (that helper exited, its Shares are
     # spent for this boot), so a rerun after a failed workload assertion must
-    # not report the unlock as the problem.
+    # not report the unlock as the problem. `kbs_serving` answers for the
+    # generation in $STATE/cargo/generation and a pod younger than its
+    # published bundle, so an old CVM left over from before a re-seal or a
+    # `rollout restart` cannot take this shortcut.
     if kbs_serving; then
-        log "the CVM is already unlocked and serving this generation's certificate: skipping the ceremony"
+        log "the CVM is already unlocked and serving generation $(gen_field bundle): skipping the ceremony"
         return 0
     fi
     [ -f "$STATE/cvm-init.toml" ] || die "no $STATE/cvm-init.toml — run materialise.sh first"
@@ -261,10 +409,12 @@ wait_for_cvm() {
     log "waiting for the Trustee CVM to be scheduled and locked (up to $((INSTALL_TIMEOUT / 60)) min)"
     while [ $SECONDS -lt "$deadline" ]; do
         # An installer that has exited will never produce the CVM: report its
-        # status now instead of polling for another hour and a half.
-        if ! kill -0 "$pid" 2>/dev/null; then
+        # status now instead of polling for another hour and a half. Liveness
+        # is the whole process group: a wrapper that died while `podman run`
+        # kept installing is not a finished install (R14).
+        if ! installer_alive "$pid"; then
             if wait "$pid"; then install_rc=0; else install_rc=$?; fi
-            install_pid="" # reaped here: the later wait must not touch the pid
+            install_pid="" install_pgid="" # reaped: never signal a recycled group
             [ "$install_rc" = 0 ] ||
                 die "pattern.sh make install exited ($install_rc) before the CVM appeared; see $STATE/install.log"
             # A quick successful install is a rerun on an already unlocked
@@ -312,7 +462,7 @@ assert_install_finished() {
     local pid=${1:-} deadline=$((SECONDS + INSTALL_TIMEOUT))
     [ -n "$pid" ] || return 0 # already finished and reaped by the CVM wait
     log "waiting for pattern.sh make install to finish (it cannot until the unlock lands)"
-    while kill -0 "$pid" 2>/dev/null; do
+    while installer_alive "$pid"; do
         if [ $SECONDS -gt "$deadline" ]; then
             die "pattern.sh make install is still running after $((INSTALL_TIMEOUT / 60)) min; see $STATE/install.log"
         fi
@@ -354,28 +504,87 @@ assert_workload_serves_secret() {
     die "hello-bootstrap never served the canary; see oc logs -n $NS_WORK deploy/hello-bootstrap"
 }
 
+# --- the installer's process group ---------------------------------------
+# pattern.sh runs `podman run` without `exec`, so the wrapper's PID is not the
+# work: killing it leaves the container installing. The install is therefore
+# started with `setsid` and owned, checked and stopped as a process group
+# (R14). A dead wrapper is not a dead install.
+installer_pgid() {
+    [ -n "${1:-}" ] || return 0
+    ps -o pgid= -p "$1" 2>/dev/null | tr -d ' '
+}
+group_pids() { ps -e -o pid=,pgid= 2>/dev/null | awk -v g="$1" '$2 == g { print $1 }'; }
+group_alive() { [ -n "$(group_pids "$1")" ]; }
+# Signal the whole group: the group signal is atomic and also catches a member
+# forked between listing and killing; the per-member pass covers a host or
+# sandbox that refuses a process-group signal (kill(-pgid) → EPERM).
+signal_group() {
+    local sig=$1 pgid=$2 pid
+    kill "-$sig" -- "-$pgid" 2>/dev/null || true
+    for pid in $(group_pids "$pgid"); do
+        kill "-$sig" "$pid" 2>/dev/null || true
+    done
+}
+installer_alive() { # liveness of the group, not of the wrapper
+    local pid=${1:-} pgid=${install_pgid:-}
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null && return 0
+    [ -n "$pgid" ] && group_alive "$pgid"
+}
+
 # The install must not outlive this script: a failure that leaves an
 # installer applying waves while the operator believes the command stopped is
 # worse than the failure.
 stop_installer() {
-    local pid=${install_pid:-}
+    local pid=${install_pid:-} pgid=${install_pgid:-} own
     [ -n "$pid" ] || return 0
-    kill -0 "$pid" 2>/dev/null || return 0
-    log "stopping pattern.sh make install (pid $pid): this run will not unlock the CVM"
-    kill -TERM "$pid" 2>/dev/null || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$pid" 2>/dev/null || break
+    # The launch may have raced the detach: ask the leader again.
+    [ -n "$pgid" ] || pgid=$(installer_pgid "$pid")
+    own=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    [ -n "$own" ] && [ "$pgid" = "$own" ] && pgid=""
+    if [ -z "$pgid" ]; then
+        # Already finished, or never detached: only the wrapper itself can be
+        # signalled — never the group, which may be this script's own.
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || true
+            for _ in $(seq "$STOP_GRACE"); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+            done
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+        wait "$pid" 2>/dev/null || true
+        install_pid="" install_pgid=""
+        return 0
+    fi
+    log "stopping pattern.sh make install (process group $pgid): this run will not unlock the CVM"
+    signal_group TERM "$pgid"
+    for _ in $(seq "$STOP_GRACE"); do
+        group_alive "$pgid" || break
         sleep 1
+        group_alive "$pgid" && signal_group TERM "$pgid" # catch a late fork
     done
-    kill -KILL "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true # reap it: no orphan behind the tee
+    if group_alive "$pgid"; then
+        signal_group KILL "$pgid"
+        for _ in 1 2 3 4 5; do
+            group_alive "$pgid" || break
+            sleep 1
+        done
+    fi
+    wait "$pid" 2>/dev/null || true # reap the leader: no orphan behind the log
+    if group_alive "$pgid"; then
+        log "error: process group $pgid survived SIGKILL ($(group_pids "$pgid" | tr '\n' ' ')): inspect it with ps -e -o pid=,pgid=,args="
+        return 1
+    fi
+    install_pid="" install_pgid=""
+    log "stopped pattern.sh make install: process group $pgid is gone"
 }
 
 # EXIT handling for the install's owning subshell: keep the failure status,
 # stop the installer, and leave exactly once.
 on_exit() {
     local rc=$?
-    stop_installer
+    stop_installer || true # its report must not replace the failure status
     trap - EXIT
     exit "$rc"
 }
@@ -384,7 +593,7 @@ main() {
     preflight
     log "log file: $LOG"
     {
-        install_pid=""
+        install_pid="" install_pgid=""
         trap on_exit EXIT
         trap 'log "interrupted"; exit 130' INT TERM
 
@@ -395,8 +604,22 @@ main() {
         log "2/3 deploy the pattern (in the background: it waits for the unlock)"
         # The install gets its own file: this script's own output is being
         # tee'd into $LOG, and two writers to one file interleave.
-        "$REPO_ROOT/pattern.sh" make install >"$STATE/install.log" 2>&1 &
+        # setsid: pattern.sh runs `podman run` without exec, so only the whole
+        # process group can be stopped (R14).
+        setsid "$REPO_ROOT/pattern.sh" make install >"$STATE/install.log" 2>&1 &
         install_pid=$!
+        # setsid detaches one syscall after the fork: wait for it rather than
+        # racing it, and never mistake this script's own group for the install's.
+        own_pgid=$(ps -o pgid= -p $$ | tr -d ' ')
+        install_pgid=""
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            install_pgid=$(installer_pgid "$install_pid")
+            [ -n "$install_pgid" ] && [ "$install_pgid" != "$own_pgid" ] && break
+            install_pgid=""
+            sleep 0.2
+        done
+        [ -n "$install_pgid" ] ||
+            log "warning: the installer did not detach into its own process group: cleanup could only stop the wrapper"
 
         wait_for_cvm "$install_pid"
 

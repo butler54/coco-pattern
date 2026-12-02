@@ -16,13 +16,10 @@ runtimeClassName: kata-cc
 # kbs_cert, so it cannot be rendered here.
 initdataConfigMap: initdata
 
-# The KBS resource the init container asks CDH for (repository/type/tag, as
-# KBS names them); it matches what materialise.sh seals into the bundle.
-resourcePath: default/hello/bootstrap
 
 kbs:
   name: trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local
-  port: 8080
+  port: 8080  # fixed contract: the sealed certificate and KBS config use 8080
   namespace: trustee-bootstrap
   certConfigMap: trustee-bootstrap-kbs-cert
 
