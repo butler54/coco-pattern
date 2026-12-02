@@ -1,13 +1,8 @@
 {{- /*
-A Deployment, not a bare Pod: ArgoCD re-applies a Pod on every sync (Pods are
-effectively immutable, so the apply replaces them), and a replaced pod loses
-the unsealed tree and the Shares it accepted. A Deployment's pod template is
-stable, so a sync leaves the running pod alone; recreate it deliberately when
-the bundle changes (Recreate, one replica: a second pod would be a second
-unlock).
-
-The pod stays Pending while its helper init container runs, so this Application
-reports Progressing until K Security Operators have released their Shares.
+A Deployment, not a bare Pod: ArgoCD's re-apply would replace a bare Pod and
+lose the unsealed tree. Recreate and one replica, because two CVMs at once
+would be two independent unlocks. The pod stays Pending until K Shares have
+arrived, so this Application reports Progressing until the unlock.
 */ -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -17,7 +12,6 @@ metadata:
     app: trustee-bootstrap-cvm
 spec:
   replicas: 1
-  # The old pod goes first: two CVMs at once would be two independent unlocks.
   strategy:
     type: Recreate
   selector:
@@ -28,13 +22,9 @@ spec:
       labels:
         app: trustee-bootstrap-cvm
       annotations:
-        # Both images are unpacked into the guest's own memory.
         io.katacontainers.config.hypervisor.default_memory: {{ .Values.guestMemory | quote }}
-        # Guest image pull is slow on kata: keep the container-create timeout
-        # the other CoCo workloads use.
         io.katacontainers.config.runtime.create_container_timeout: "900"
-        # The Init-Data (aa.toml, cdh.toml and the Kata Agent policy) is
-        # injected from this ConfigMap by the pattern's Kyverno ClusterPolicy.
+        # Injected from this ConfigMap by the pattern's Kyverno ClusterPolicy.
         coco.io/initdata-configmap: {{ .Values.initdataConfigMap }}
     spec:
       runtimeClassName: {{ .Values.runtimeClassName }}
@@ -44,14 +34,16 @@ spec:
         # Collects the Shares through the relay, rebuilds the key, unseals the
         # bundle into guest memory and exits; then Trustee starts.
         - name: bootstrap-helper
+          # CoCo guests always pull: the guest image pull is measured, never cached.
+          imagePullPolicy: Always
           image: {{ include "trustee-bootstrap.image" (dict "root" $ "image" .Values.helperImage) }}
           args:
             - --manifest=/bootstrap/manifest/ceremony.json
             - --manifest-sha256={{ required "ceremonyManifestSha256: run scripts/trustee-bootstrap-poc/materialise.sh and commit the digest it prints" .Values.ceremonyManifestSha256 }}
             - --bundle=/bootstrap/bundle/bundle.age
             - --out=/trustee/config
-            # The pinned KBS image runs as root, so Trustee's tree is published
-            # to root. The Init-Data pins both values.
+            # The pinned KBS image runs as root, so the tree is published to
+            # root; the Init-Data pins both values.
             - --owner-uid=0
             - --owner-gid=0
             - --listen=:{{ .Values.helper.port }}
@@ -70,6 +62,7 @@ spec:
               mountPath: /trustee
       containers:
         - name: trustee
+          imagePullPolicy: Always
           image: {{ include "trustee-bootstrap.image" (dict "root" $ "image" .Values.kbsImage) }}
           command:
             - /usr/local/bin/kbs

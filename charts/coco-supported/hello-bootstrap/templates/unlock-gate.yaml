@@ -26,6 +26,7 @@ spec:
       containers:
         - name: wait-for-unlock
           image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.initImage) }}
+          imagePullPolicy: Always
           command:
             - /bin/sh
             - -c

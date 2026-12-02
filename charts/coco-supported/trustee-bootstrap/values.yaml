@@ -1,73 +1,46 @@
-# The Trustee CVM: Trustee (KBS with its built-in Attestation Service) inside a
-# CoCo pod, unlocked by K-of-N Security Operators.
-#
-# This is additive to the pattern: the trustee-operator's Trustee keeps running
-# untouched. trustee-bootstrap owns KBS's whole state, so it cannot share a
-# deployment with the operator, which generates and reconciles that state.
-#
-# What the chart renders is static. Everything the CVM must not learn from the
-# cluster — the Ceremony Manifest, the Sealed Bundle, the KBS TLS key, the
-# resource policy and the Init-Data that pins all of it — is created before the
-# first sync by scripts/trustee-bootstrap-poc/materialise.sh. See README.md.
+# The Trustee CVM: Trustee (KBS with its built-in Attestation Service) in a
+# CoCo pod, unlocked by K-of-N Security Operators. Additive to the pattern's
+# trustee-operator Trustee: this one owns its whole state as a sealed bundle,
+# so it cannot share a deployment with the operator that reconciles that
+# state. Everything the CVM must not learn from the cluster is created out
+# of band by scripts/trustee-bootstrap-poc/materialise.sh (see README.md).
 
-# The upstream image with its built-in Attestation Service (Trustee v0.22.0,
-# the version trustee-bootstrap pins). See the POC report for why the Red Hat
-# build-of-trustee image cannot be delivered to a CoCo guest on this cluster.
-#
-# The helper image is pinned by digest (linux/amd64 — built per arch by
-# butler54/containers' standard-ghcr workflow; this deployment is x86 only).
-# The Init-Data names both images, so a tag would make the measured digest
-# drift: change these only together with a new Init-Data.
-helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:eae74da8e0507d19889716d6fbe6a0bee6836186b2069955456562658cfcb69e
+# Pinned by digest: the Init-Data and the operator policies measure them.
+helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:084ec151c59597110367a2d53364191a35ee1d3911c6a0d106f999a19d1312e9
 kbsImage: ghcr.io/confidential-containers/key-broker-service:built-in-as-v0.22.0@sha256:c1960cb4df0b1bdc0e4309f97dc65b0a1a777a92dabb2211acb45542f906c625
 
-# SHA-256 of the Ceremony Manifest, in lowercase hex. The helper refuses any
-# manifest with another digest (its Init-Data pins this argument). The Key
-# Ceremony is a one-time event, so this value is a committed fixture.
+# SHA-256 of the Ceremony Manifest; run materialise.sh and commit the digest it prints.
 ceremonyManifestSha256: "77e65e644ec3006be8f1fd42dbb6ec78349c282d1e1ab3f87d192171aa161eb7"
 
-# CoCo runtime class. The CVM must be a confidential VM: bootstrap attestation
-# appraises this pod's TEE evidence.
 runtimeClassName: kata-cc
-# The guest unpacks both images into its own memory, and the KBS image does
-# not fit in the default 1 GiB.
+# The guest unpacks both images into its own memory; the KBS image does not fit in 1 GiB.
 guestMemory: "2048"
-# No readiness probe on purpose: a probe is an exec inside the guest, and the
-# Init-Data's Kata Agent policy denies exec (like the pattern's own workloads,
-# none of which probe). The pod is Ready only after its helper init container
-# has published the tree, so Ready already means "unlocked and serving".
+# No readiness probe on purpose: a probe execs inside the guest and the
+# Init-Data's Kata Agent policy denies exec. The pod is Ready only after the
+# helper published the tree, so Ready already means "unlocked and serving".
 
-# ConfigMaps created out-of-band by materialise.sh. The chart never renders
-# them: two are untrusted (the helper verifies the manifest digest and each
-# Share names the bundle digest) and one is public.
+# Created out of band by materialise.sh; two are untrusted by design (the
+# helper verifies the manifest digest, each Share names the bundle digest).
 manifestConfigMap: trustee-ceremony-manifest
 bundleConfigMap: trustee-sealed-bundle
 initdataConfigMap: trustee-bootstrap-cvm-initdata
 
 helper:
-  # The relay endpoint Security Operators reach from their own machines. A
-  # Route cannot serve it: the pod stays Pending while the helper runs, and
-  # the router only sends traffic to Ready endpoints. A NodePort can.
+  # NodePort, not a Route: the pod is Pending while the helper runs and
+  # routers only reach Ready endpoints.
   port: 8090
   nodePort: 30890
-  # Guest-loopback proxy the CDH reaches the Operator Verifier through.
-  proxyPort: 8081
+  proxyPort: 8081 # guest-loopback proxy the CDH reaches the Operator Verifier through
 
 kbs:
   port: 8080
-  # Trustee's log level. info, not debug: on kata-cc this platform does not
-  # drain container stdout/stderr, so a chatty container's pipe fills and the
-  # process blocks (see the POC report). Raise it only while debugging, and
-  # expect the CVM to stall if you leave it high.
+  # info, not debug: this platform does not drain kata-cc container stdout,
+  # so a chatty container's pipe fills and the process blocks.
   logLevel: info
 
-# Workloads use the cluster-internal Service name, which is what the sealed
-# certificate names. The Route is TLS passthrough and only for convenience:
-# its SNI never matches a cluster-internal name.
 route:
   enabled: true
 
 global:
-  # Airgap mode comes from values-global.yaml; the default here is connected.
   airgap: false
   mirrorRegistry: ""

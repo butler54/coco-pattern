@@ -29,16 +29,12 @@ spec:
       securityContext:
         runAsUser: 0
       initContainers:
-        # CDH does the RCAR: it asks the Trustee CVM for the resource, the CVM
-        # appraises this pod's TEE evidence and releases it only if the
-        # Init-Data digest matches the bundle's resource policy.
+        # CDH does the RCAR: the CVM appraises this pod's TEE evidence and
+        # releases the resource only if the Init-Data digest matches.
         - name: fetch
-          image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.initImage) }}
-          {{- /* OCP 5.0 CRI-O guest-pull defect (issue #176): force the pull on
-                5.0 kata-cc* and kata-remote; everything else keeps the default. */}}
-          {{- if and (eq .Values.global.clusterVersion "5.0") (or (hasPrefix "kata-cc" (default "" .Values.runtimeClassName)) (eq (default "" .Values.runtimeClassName) "kata-remote")) }}
+          # CoCo guests always pull: the guest image pull is measured, never cached.
           imagePullPolicy: Always
-          {{- end }}
+          image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.initImage) }}
           command:
             - /bin/sh
             - -c
@@ -50,12 +46,8 @@ spec:
               mountPath: /var/www/html
       containers:
         - name: httpd
-          image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.image) }}
-          {{- /* OCP 5.0 CRI-O guest-pull defect (issue #176): force the pull on
-                5.0 kata-cc* and kata-remote; everything else keeps the default. */}}
-          {{- if and (eq .Values.global.clusterVersion "5.0") (or (hasPrefix "kata-cc" (default "" .Values.runtimeClassName)) (eq (default "" .Values.runtimeClassName) "kata-remote")) }}
           imagePullPolicy: Always
-          {{- end }}
+          image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.image) }}
           ports:
             - name: http
               containerPort: 8080

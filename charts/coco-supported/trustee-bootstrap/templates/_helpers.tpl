@@ -1,9 +1,6 @@
-{{/*
-Render a container image; in airgap mode it is rewritten against
-global.mirrorRegistry (org path included) — CoCo guest VMs pull directly,
-with no IDMS/ITMS in the CVM. Guards: airgap/DEPLOY-RUNBOOK.md.
-Same template as the other coco-supported charts; keep the copies in sync.
-*/}}
+{{/* Container image; in airgap mode rewritten against global.mirrorRegistry
+(CoCo guests pull directly, no IDMS in the CVM — airgap/DEPLOY-RUNBOOK.md).
+Same in every coco-supported chart; keep the copies in sync. */}}
 {{- define "trustee-bootstrap.image" -}}
 {{- $image := .image -}}
 {{- if .root.Values.global.airgap -}}
