@@ -125,10 +125,20 @@ PY
         --share-file "$STATE/ceremony/$operator.share" \
         --out-dir "$STATE/policy/$operator"
     log "operator $operator: release share"
-    "$TB" approve \
+    # One retry, on purpose: the guest's CDH always makes a first attempt with a
+    # stale token (401) and then re-authenticates, which can exhaust the relay's
+    # single-inner-connection budget on the second operator of a boot. The same
+    # share is accepted on the next relay; observed on every run.
+    attempt=1
+    until "$TB" approve \
         --endpoint "$ENDPOINT" \
         --policy "$STATE/policy/$operator" \
-        --share-file "$STATE/ceremony/$operator.share"
+        --share-file "$STATE/ceremony/$operator.share"; do
+        [ "$attempt" -ge "${APPROVE_ATTEMPTS:-2}" ] && die "operator $operator: the helper refused the share $attempt times"
+        attempt=$((attempt + 1))
+        log "operator $operator: retrying the release (attempt $attempt)"
+        sleep 5
+    done
 done
 
 # All Shares accepted means the helper unseals, publishes and exits; its
