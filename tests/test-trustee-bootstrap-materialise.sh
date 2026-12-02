@@ -15,7 +15,8 @@ ok() { printf 'ok    %s\n' "$*"; }
 bad() { printf 'FAIL  %s\n' "$*"; fail=1; }
 mkdir -p "$TMP/bin" "$TMP/tb-src/deploy/examples/trustee-config" "$TMP/state"
 printf 'session_storage_type = "Memory"\n' >"$TMP/tb-src/deploy/examples/trustee-config/kbs.toml"
-printf '%s\n' '{"rtmr_1": ["aa11"], "rtmr_2": ["bb22"], "mr_td": ["cc33"], "xfam": ["dd44"]}' >"$TMP/refvals.json"
+printf '%s\n' '{"rtmr_1": ["aa11"], "rtmr_2": ["bb22"], "mr_td": ["cc33"], "xfam": ["dd44"],
+ "tdvfkernel": ["ee55"], "tdvfkernelparams": ["ff66"]}' >"$TMP/refvals.json"
 cat >"$TMP/collateral.json" <<'EOF'
 {"platforms": [], "collaterals": {"version": 4, "pck_certs": [], "qveidentity_early": {"x": 1},
  "tcbinfos": [{"fmspc": "B0C06F000000", "tdx_tcbinfo_early": {}}, {"fmspc": "00906F000000", "t": {}}],
@@ -78,7 +79,8 @@ ck("the workload pins kbs_cert and carries the agent policy and label",
    and mine["metadata"]["labels"]["coco.io/type"] == "initdata")
 ck("the resource policy binds the TDX-padded Init-Data digest", hashlib.sha256(raw).hexdigest() + "0" * 32
    in open(f"{tmp}/state/tree/storage/kbs/resource-policy.rego").read())
-for n, v in {"rtmr_1": ["aa11"], "rtmr_2": ["bb22"], "mr_td": ["cc33"], "xfam": ["dd44"]}.items():
+for n, v in {"rtmr_1": ["aa11"], "rtmr_2": ["bb22"], "mr_td": ["cc33"], "xfam": ["dd44"],
+ "tdvfkernel": ["ee55"], "tdvfkernelparams": ["ff66"]}.items():
     e = json.load(open(f"{tmp}/state/tree/storage/reference_value/{n}"))
     ck(f"RVPS entry {n}", e["name"] == n and e["value"] == v and "expiration" in e)
 c = json.load(open(f"{tmp}/state/tree/dcap/platform_collaterals.json"))["collaterals"]

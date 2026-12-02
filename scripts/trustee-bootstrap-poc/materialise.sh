@@ -123,7 +123,10 @@ for name in ("cvm", "work"):
         body = body.replace("{{" + k + "}}", v)
     open(f"{state}/{name}-init.toml", "w").write(body)
 values = json.load(open(refvals))
-needed = "rtmr_1 rtmr_2 mr_td xfam".split()
+# The four claims the stock policy needs for `hardware`/`configuration`; the
+# two event-log claims let its `executables` rule take the stronger tier
+# instead of the fallback (they are in the same collected file).
+needed = "rtmr_1 rtmr_2 mr_td xfam tdvfkernel tdvfkernelparams".split()
 missing = [n for n in needed if not values.get(n)]
 if missing:
     sys.exit(f"{refvals} has no reference value for {', '.join(missing)}")
