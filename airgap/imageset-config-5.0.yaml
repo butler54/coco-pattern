@@ -100,6 +100,13 @@ mirror:
     # Workload images — digest-pinned per charts/coco-supported/*/values.yaml
     - name: registry.redhat.io/ubi9/httpd-24@sha256:68a91ff691092f455fea682330c499588747231c16516cd4f35aff821e6847f2
     - name: registry.redhat.io/ubi9/ubi:latest
+    # trustee-bootstrap POC: the Trustee CVM's two images and the workload's
+    # (access.redhat.com is what a CoCo guest can pull anonymously; its digest
+    # differs from the registry.redhat.io copy above).
+    - name: ghcr.io/butler54/trustee-bootstrap-helper@sha256:084ec151c59597110367a2d53364191a35ee1d3911c6a0d106f999a19d1312e9
+    - name: ghcr.io/confidential-containers/key-broker-service@sha256:c1960cb4df0b1bdc0e4309f97dc65b0a1a777a92dabb2211acb45542f906c625
+    - name: registry.access.redhat.com/ubi9/httpd-24@sha256:6dd26c085de2ce7c2e3afe15eb2e25a18ad17ff108a18b2678849c246c90e10b
+    - name: registry.access.redhat.com/ubi9/ubi@sha256:d23de56b875028e6e557a45a635792feecae22f74fe7794dba41198cae0cc16b
     # NFD operand — digest-pinned CSV relatedImage (5.0 DaemonSet form)
     - name: registry.redhat.io/openshift5/ose-node-feature-discovery-rhel9@sha256:f238dc852b74caca695f2ba8a36a4b16d38e116a3c00936b13e3267647fd1494
     # Vault — certified UBI image (hashicorp-vault chart 0.1.11 deploys vault:2.1.2-ubi)
