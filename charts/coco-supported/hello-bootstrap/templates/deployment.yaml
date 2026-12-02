@@ -32,7 +32,7 @@ spec:
         # CDH does the RCAR: the CVM appraises this pod's TEE evidence and
         # releases the resource only if the Init-Data digest matches.
         - name: fetch
-          # CoCo guests always pull: the guest image pull is measured, never cached.
+          # CoCo guests always pull their own image.
           imagePullPolicy: Always
           image: {{ include "hello-bootstrap.image" (dict "root" $ "image" .Values.initImage) }}
           command:

@@ -334,7 +334,15 @@ seal_bundle() {
     [ -s "$CARGO/.bundle.age.tmp" ] || die "seal produced no bundle"
     BUNDLE_SHA=$(sha256sum "$CARGO/.bundle.age.tmp" | cut -d' ' -f1)
     cp "$TREE/tls.crt" "$CARGO/.tls.crt.tmp"
-    printf 'inputs %s\nceremony %s\nbundle %s\n' "$fingerprint" "$MANIFEST_SHA" "$BUNDLE_SHA" >"$CARGO/.generation.tmp"
+    # The Init-Data the bundle binds, by digest: the resource policy inside the
+    # bundle names the workload digest, so a publish-only run must refuse
+    # Init-Data that differ from the ones sealed.
+    local cvm_sha work_sha
+    cvm_sha=$(sha256sum "$STAGE/cvm-init.toml" 2>/dev/null || sha256sum "$STATE/cvm-init.toml")
+    work_sha=$(sha256sum "$STAGE/work-init.toml" 2>/dev/null || sha256sum "$STATE/work-init.toml")
+    printf 'inputs %s\nceremony %s\nbundle %s\ncvm_init %s\nwork_init %s\n' \
+        "$fingerprint" "$MANIFEST_SHA" "$BUNDLE_SHA" \
+        "${cvm_sha%% *}" "${work_sha%% *}" >"$CARGO/.generation.tmp"
     mv -f "$CARGO/.tls.crt.tmp" "$CARGO/tls.crt"
     mv -f "$CARGO/.bundle.age.tmp" "$CARGO/bundle.age"
     mv -f "$CARGO/.generation.tmp" "$CARGO/generation" # the commit: metadata last
@@ -347,6 +355,18 @@ seal_bundle() {
 # digest, then publish those exact bytes (and read them back).
 adopt_generation() {
     check_generation
+    # The bundle is sealed; the Init-Data it binds must be the committed ones,
+    # not files edited after the seal (the policy inside the bundle names the
+    # digest, and a different TOML would publish a binding nothing can match).
+    local f want got
+    for f in cvm_init work_init; do
+        case $f in
+        cvm_init) want=$(gen_field "$f"); got=$(sha256sum "$STATE/cvm-init.toml" | cut -d' ' -f1) ;;
+        work_init) want=$(gen_field "$f"); got=$(sha256sum "$STATE/work-init.toml" | cut -d' ' -f1) ;;
+        esac
+        [ -n "$want" ] && [ "$want" = "$got" ] ||
+            die "$STATE/${f%%_*}-init.toml differs from the sealed generation: re-run with RESEAL=1 (and tell the Security Operators the bundle digest moved)"
+    done
     WORK_INIT_SHA=$(sha256sum "$STATE/work-init.toml" | cut -d' ' -f1)
     log "publish-only: committed generation bundle sha256 $BUNDLE_SHA, workload init-data sha256 $WORK_INIT_SHA"
 }

@@ -32,7 +32,7 @@ spec:
             - -c
             - |
               set -eu
-              endpoint="https://{{ .Values.kbs.name }}:{{ .Values.kbs.port }}/healthz"
+              endpoint="https://trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local:8080/healthz"
               echo "waiting for the Trustee CVM at $endpoint"
               echo "it answers only after K Security Operators have unlocked it"
               until curl -sf --cacert /kbs/tls.crt "$endpoint" >/dev/null; do
@@ -46,5 +46,5 @@ spec:
       volumes:
         - name: kbs-cert
           configMap:
-            name: {{ .Values.kbs.certConfigMap }}
+            name: trustee-bootstrap-kbs-cert
 {{- end }}

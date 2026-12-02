@@ -33,7 +33,7 @@ spec:
       initContainers:
         # Shares in, key rebuilt, bundle unsealed into guest memory, exit.
         - name: bootstrap-helper
-          # CoCo guests always pull: the guest image pull is measured, never cached.
+          # CoCo guests always pull their own image.
           imagePullPolicy: Always
           image: {{ include "trustee-bootstrap.image" (dict "root" $ "image" .Values.helperImage) }}
           args:
@@ -42,7 +42,6 @@ spec:
             - --bundle=/bootstrap/bundle/bundle.age
             - --out=/trustee/config
             # The pinned KBS image runs as root, so the tree is published to
-            # root; the Init-Data pins both values.
             - --owner-uid=0
             - --owner-gid=0
             - --listen=:{{ .Values.helper.port }}

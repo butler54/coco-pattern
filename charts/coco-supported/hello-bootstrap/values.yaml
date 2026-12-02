@@ -17,11 +17,9 @@ runtimeClassName: kata-cc
 initdataConfigMap: initdata
 
 
-kbs:
-  name: trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local
-  port: 8080  # fixed contract: the sealed certificate and KBS config use 8080
-  namespace: trustee-bootstrap
-  certConfigMap: trustee-bootstrap-kbs-cert
+# The KBS endpoint, port and certificate ConfigMap are a fixed contract: the
+# sealed certificate names that host, the sealed KBS config listens on that
+# port, and materialise.sh publishes that ConfigMap. Not tunable here.
 
 unlockGate:
   # Blocks this Application's first sync until the Trustee CVM is unlocked
