@@ -68,7 +68,7 @@ spec:
             - /trustee/config/kbs.toml
           env:
             - name: RUST_LOG
-              value: {{ .Values.kbs.logLevel }}
+              value: {{ .Values.kbsLogLevel }}
           ports:
             - name: kbs
               containerPort: 8080

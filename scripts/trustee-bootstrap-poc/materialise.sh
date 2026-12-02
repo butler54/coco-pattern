@@ -340,9 +340,14 @@ seal_bundle() {
     local cvm_sha work_sha
     cvm_sha=$(sha256sum "$STAGE/cvm-init.toml" 2>/dev/null || sha256sum "$STATE/cvm-init.toml")
     work_sha=$(sha256sum "$STAGE/work-init.toml" 2>/dev/null || sha256sum "$STATE/work-init.toml")
-    printf 'inputs %s\nceremony %s\nbundle %s\ncvm_init %s\nwork_init %s\n' \
+    # The certificate is published to the workload's gate, so it belongs to the
+    # generation too: an interrupted promotion that left a new certificate next
+    # to an old bundle must not be publishable.
+    local cert_sha
+    cert_sha=$(sha256sum "$CARGO/.tls.crt.tmp" | cut -d' ' -f1)
+    printf 'inputs %s\nceremony %s\nbundle %s\ncvm_init %s\nwork_init %s\ncert %s\n' \
         "$fingerprint" "$MANIFEST_SHA" "$BUNDLE_SHA" \
-        "${cvm_sha%% *}" "${work_sha%% *}" >"$CARGO/.generation.tmp"
+        "${cvm_sha%% *}" "${work_sha%% *}" "$cert_sha" >"$CARGO/.generation.tmp"
     mv -f "$CARGO/.tls.crt.tmp" "$CARGO/tls.crt"
     mv -f "$CARGO/.bundle.age.tmp" "$CARGO/bundle.age"
     mv -f "$CARGO/.generation.tmp" "$CARGO/generation" # the commit: metadata last
@@ -367,6 +372,9 @@ adopt_generation() {
         [ -n "$want" ] && [ "$want" = "$got" ] ||
             die "$STATE/${f%%_*}-init.toml differs from the sealed generation: re-run with RESEAL=1 (and tell the Security Operators the bundle digest moved)"
     done
+    want=$(gen_field cert); got=$(sha256sum "$CARGO/tls.crt" | cut -d' ' -f1)
+    [ -n "$want" ] && [ "$want" = "$got" ] ||
+        die "$CARGO/tls.crt differs from the sealed generation: re-run with RESEAL=1 (and tell the Security Operators the bundle digest moved)"
     WORK_INIT_SHA=$(sha256sum "$STATE/work-init.toml" | cut -d' ' -f1)
     log "publish-only: committed generation bundle sha256 $BUNDLE_SHA, workload init-data sha256 $WORK_INIT_SHA"
 }

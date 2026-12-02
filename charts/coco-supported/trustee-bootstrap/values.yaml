@@ -5,7 +5,7 @@
 # state. Everything the CVM must not learn from the cluster is created out
 # of band by scripts/trustee-bootstrap-poc/materialise.sh (see README.md).
 
-# Pinned by digest: the Init-Data and the operator policies measure them.
+# Pinned by digest. The POC does not pin container identity (see README).
 helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:084ec151c59597110367a2d53364191a35ee1d3911c6a0d106f999a19d1312e9
 kbsImage: ghcr.io/confidential-containers/key-broker-service:built-in-as-v0.22.0@sha256:c1960cb4df0b1bdc0e4309f97dc65b0a1a777a92dabb2211acb45542f906c625
 
@@ -27,11 +27,9 @@ helper:
   port: 8090
   nodePort: 30890
 
-kbs:
-  port: 8080
-  # info, not debug: this platform does not drain kata-cc container stdout,
-  # so a chatty container's pipe fills and the process blocks.
-  logLevel: info
+# The KBS listens on 8080: the sealed kbs.toml, the workload Init-Data and the
+# Service/Route target all name it, so it is not a value. Only the log level is.
+kbsLogLevel: info  # info, not debug: this platform does not drain kata-cc stdout
 
 route:
   enabled: true
