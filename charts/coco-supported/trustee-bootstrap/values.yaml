@@ -21,7 +21,7 @@
 # The Init-Data names both images, so a tag would make the measured digest
 # drift: change these only together with a new Init-Data.
 helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:eae74da8e0507d19889716d6fbe6a0bee6836186b2069955456562658cfcb69e
-kbsImage: image-registry.openshift-image-registry.svc:5000/trustee-bootstrap/trustee-rhel9:latest
+kbsImage: image-registry.openshift-image-registry.svc.cluster.local:5000/trustee-bootstrap/trustee-rhel9:latest
 
 # SHA-256 of the Ceremony Manifest, in lowercase hex. The helper refuses any
 # manifest with another digest (its Init-Data pins this argument). The Key
