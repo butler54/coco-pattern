@@ -283,16 +283,12 @@ unlock() {
     oc get deployment trustee-bootstrap-cvm -n "$NS_TRUSTEE" >/dev/null 2>&1 ||
         die "no Trustee CVM Deployment in $NS_TRUSTEE: install the pattern first (README, Deploy)"
     wait_cvm_rollout
-    # An already unlocked, still serving generation is success, not failure:
-    # the ceremony cannot be repeated (that helper exited, its Shares are
-    # spent for this boot), so a rerun after a failed workload assertion must
-    # not report the unlock as the problem. `kbs_serving` answers for the
-    # generation in $STATE/cargo/generation and a pod younger than its
-    # published bundle, so an old CVM left over from before a re-seal or a
-    # `rollout restart` cannot take this shortcut.
-    if kbs_serving; then
-        log "the CVM is already unlocked and serving generation $(gen_field bundle): skipping the ceremony"
-        return 0
+    # The ceremony cannot be replayed for a boot whose helper has exited (the
+    # Shares are spent). Rather than trying to detect "already unlocked" — an
+    # old pod answers with the same certificate as a new generation — refuse
+    # loudly: the fix is a fresh CVM and a fresh ceremony, not a no-op.
+    if kbs_serving "$((SECONDS + STATUS_TIMEOUT))"; then
+        die "the Trustee CVM is already unlocked and serving this generation; the ceremony cannot be replayed. Recreate it first: oc -n $NS_TRUSTEE rollout restart deployment/trustee-bootstrap-cvm, then re-run"
     fi
     [ -f "$STATE/cvm-init.toml" ] || die "no $STATE/cvm-init.toml — run materialise.sh first"
     [ -f "$STATE/reference-values.json" ] || die "no $STATE/reference-values.json — run materialise.sh first"
