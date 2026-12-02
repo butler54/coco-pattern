@@ -1,5 +1,5 @@
-{{- /* Same grant as the other workload charts: httpd runs as root and the
-init container mounts the shared volume as root. */ -}}
+{{- /* httpd and the fetch init container run as root inside the guest; `anyuid`
+is the narrowest SCC that admits that (no host access is requested). */ -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,7 +12,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: system:openshift:scc:privileged
+  name: system:openshift:scc:anyuid
 subjects:
   - kind: ServiceAccount
     name: hello-bootstrap

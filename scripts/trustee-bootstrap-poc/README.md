@@ -1,60 +1,70 @@
 # trustee-bootstrap POC
 
-Two Applications and two scripts that add a second Trustee to the pattern:
-one that runs **inside a CoCo pod** — the Trustee CVM — and stays locked
-until K of N Security Operators have each appraised that pod for themselves.
-Additive to the trustee-operator's Trustee, and a proof of concept, not a
-production unlock (review: `.planning/phases/30-trustee-bootstrap-poc/` in coco-gsd).
-## What runs
+A second Trustee for the pattern, **inside a CoCo pod** — the Trustee CVM in
+`trustee-bootstrap` (NodePort 30890 helper relay, KBS on 8080) — locked until
+both operators (`alice`, `bob`) have appraised it, plus `hello-bootstrap`, whose
+gate Job blocks its wave until the CVM answers. A proof of concept, not a
+production unlock (review: `.planning/phases/30-trustee-bootstrap-poc/`); the
+namespaces, ports, 8081 proxy and 2-of-2 roster are a **fixed contract**, not knobs.
 
-| Resource | Namespace | Why |
-|---|---|---|
-| Deployment `trustee-bootstrap-cvm` | `trustee-bootstrap` | `bootstrap-helper` init container, then Trustee (KBS with its built-in Attestation Service) |
-| Service `trustee-bootstrap-helper` (NodePort) | `trustee-bootstrap` | where Security Operators reach the relay; a Route cannot (the pod is Pending while the helper runs) |
-| Service/Route `trustee-bootstrap-kbs` | `trustee-bootstrap` | workloads; the sealed certificate names this host, the Route is passthrough |
-| Deployment `hello-bootstrap` + `wait-for-trustee-unlock` Job | `hello-bootstrap` | a CoCo workload that fetches the secret from the CVM; the Job blocks its sync until the CVM answers |
+## Before the first run
 
-Waves 40/50: the parent Application cannot report Healthy until the CVM is
-unlocked — which is the point.
+One-time, on the operator machine (no Go on the host): build the CLI from the
+commit the helper image is built from, into the path the scripts read — or clone
+elsewhere and export `TB_SRC` (`materialise.sh` reads `$TB_SRC/deploy/…/kbs.toml`).
+```sh
+STATE=${STATE:-$HOME/trustee-bootstrap-poc}
+git clone https://github.com/butler54/trustee-bootstrap "$STATE/trustee-bootstrap" &&
+  git -C "$STATE/trustee-bootstrap" checkout 849b1127e7859ab2a55a88a3320156cda5d7db75
+podman run --rm -v "$STATE/trustee-bootstrap:/src:Z" -v "$STATE/bin:/out:Z" -w /src docker.io/library/golang:1.26.4-alpine \
+  sh -c 'CGO_ENABLED=0 go build -trimpath -o /out/trustee-bootstrap ./cmd/trustee-bootstrap'
+```
+Then the two collections; `materialise.sh` prefers a local collateral file
+(`$COLLATERAL_FILE`, else the second one) over the pattern's `tdx-collateral`
+Secret, so a fresh cluster works. `FMSPC` has no default: the platform's PCK
+family, a `tcbinfos[].fmspc` in the collateral and inside any TDX quote.
+```sh
+make collect-firmware-refvals                    # ~/.coco-pattern/firmware-reference-values.json
+FMSPC=B0C06F000000 make collect-dcap-collateral  # ~/.coco-pattern/dcap-offline/platform_collaterals.json
+```
+
 ## Deploy
 
-One-time: build the CLI into `$HOME/trustee-bootstrap-poc/bin` (no Go needed
-on the host) and run `make collect-firmware-refvals` (writes
-`~/.coco-pattern/firmware-reference-values.json`):
+Connected bare-metal TDX only: a mirrored cluster has no copy of these images and
+a confined guest cannot pull them (the seeding problem,
+`.planning/phases/30-trustee-bootstrap-poc/08-GUEST-IMAGE-SEEDING.md`), so `e2e.sh`
+refuses a mirrored cluster and a non-`baremetal` topology before it starts.
+
+The served value must be a **disposable canary, never a real secret**: the
+workload serves it over an unauthenticated, cleartext HTTP Route, so type it:
 ```sh
-git clone https://github.com/confidential-devhub/trustee-bootstrap tb
-podman run --rm -v "$PWD/tb:/src:Z" -w /src docker.io/library/golang:1.26.4-alpine \
-  sh -c 'CGO_ENABLED=0 go build -trimpath -o /src/trustee-bootstrap ./cmd/trustee-bootstrap'
-install -D tb/trustee-bootstrap ~/trustee-bootstrap-poc/bin/trustee-bootstrap
+read -rs -p 'canary: ' SECRET_VALUE; echo
 ```
-Then three commands, in this order (`e2e.sh` runs all three for you):
+The first run stops at a gate by design: `materialise.sh` changes the ceremony
+manifest digest the chart pins, so push it (ArgoCD deploys from Git) — and the
+install then blocks on the unlock, so the manual unlock is a **second terminal**
+(`e2e.sh unlock` is idempotent; an unlocked, serving deployment is success):
 ```sh
-STATE=$HOME/trustee-bootstrap-poc SECRET_VALUE='<the secret to serve>' \
-  ./scripts/trustee-bootstrap-poc/materialise.sh   # 1. key ceremony, seal, ConfigMaps
+STATE=$HOME/trustee-bootstrap-poc ./scripts/trustee-bootstrap-poc/materialise.sh
 git commit -am "chore(poc): pin ceremony manifest digest" && git push
-./pattern.sh make install                         # 2. finishes only after step 3
-./scripts/trustee-bootstrap-poc/e2e.sh unlock     # 3. the Security Operators
+./scripts/trustee-bootstrap-poc/e2e.sh      # install + wait; unlock in terminal 2
 ```
-`materialise.sh` takes the collateral from the pattern's `tdx-collateral`
-Secret and trims it to this platform's FMSPC inside the bundle, so the CVM
-needs no egress; the reference values describe the same node, Kata and
-firmware that appraise the pattern's other CoCo workloads.
-## What the scripts keep, and where
 
-| File | Contains | May it be committed? |
-|---|---|---|
-| `$STATE/ceremony/ceremony.json` | recipient, threshold, share commitments | yes — public by design |
-| `$STATE/ceremony/*.share` | one Shamir share per operator, mode 0600 | **no** |
-| `$STATE/tree/` | Trustee's plaintext config, TLS key, resource, mode 0700 | **no** — destroy after sealing (`PURGE_PLAINTEXT=1`) |
-| `$STATE/cargo/bundle.age` | the sealed bundle | yes — encrypted, untrusted (the helper checks it) |
-| `charts/.../trustee-bootstrap/values.yaml` | the manifest digest | yes — publishing it is the point |
+## Limits worth stating
 
-The ceremony key exists only in the shares; `ceremony split` never writes it.
-## Operational facts that bite
-
-- **A pod recreate needs a new unlock** — the unsealed tree lives in a tmpfs
-  in the guest; run `e2e.sh unlock` again.
-- **Re-sealing invalidates every Operator Policy** — `RESEAL=1` produces a
-  new bundle digest, and each policy names the digest it approved.
-- **The CVM's Init-Data is what binds the workload** — the resource policy
-  releases the secret only to the guest whose Init-Data digest was sealed.
+The Init-Data digest binds the guest's *configuration* (AA/CDH settings and the
+Kata Agent policy), not a container image. The agent policy is permissive —
+`CreateContainerRequest`/`PullImageRequest` are allowed — so a host can still
+substitute container images for a guest whose Init-Data was accepted: a known
+limitation, and only the negative control (another Init-Data is refused) was
+shown. A re-seal rewrites ConfigMaps, not the pod template, so it is not live
+until the CVM is recreated, unlocked and the workload pod recreated, in order:
+```sh
+RESEAL=1 ./scripts/trustee-bootstrap-poc/materialise.sh   # then push the digest
+oc -n trustee-bootstrap rollout restart deployment/trustee-bootstrap-cvm
+./scripts/trustee-bootstrap-poc/e2e.sh unlock
+oc -n hello-bootstrap rollout restart deployment/hello-bootstrap
+```
+Recollect the reference values when firmware, kernel or Kata changes; the
+collateral and 365-day certificates are snapshots that need a refresh, which is a
+re-seal plus the same rollout. "No egress" means **for collateral** only.

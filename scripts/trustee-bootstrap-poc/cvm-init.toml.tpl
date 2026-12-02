@@ -1,6 +1,7 @@
 # The CVM's Init-Data: no attestation of anything outside the guest. Its CDH
-# talks to the Bootstrap Helper's guest-loopback proxy (port 8081), which
-# relays RCAR to whichever Security Operator is releasing a Share.
+# talks to the Bootstrap Helper's guest-loopback proxy (fixed contract: port
+# 8081, matching the chart), which relays RCAR to whichever Security Operator
+# is releasing a Share.
 # materialise.sh fills in the Kata Agent policy at the end.
 version = "0.1.0"
 algorithm = "sha256"

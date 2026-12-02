@@ -13,15 +13,18 @@ umask 077 # everything written here is operator material
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 STATE=${STATE:-$HOME/trustee-bootstrap-poc}
 TB=${TB:-$STATE/bin/trustee-bootstrap} TB_SRC=${TB_SRC:-$STATE/trustee-bootstrap}
-TREE=$STATE/tree CARGO=$STATE/cargo
-TRUSTEE_ROOT=${TRUSTEE_ROOT:-/trustee/config} # where the CVM sees the tree
-NS_TRUSTEE=${NS_TRUSTEE:-trustee-bootstrap} NS_WORK=${NS_WORK:-hello-bootstrap}
+TREE=$STATE/tree CARGO=$STATE/cargo STAGE=$STATE/.staging
+# Fixed contract; the chart and the sealed tree must agree.
+TRUSTEE_ROOT=/trustee/config # where the CVM sees the tree
+NS_TRUSTEE=trustee-bootstrap NS_WORK=hello-bootstrap
+RESOURCE=default/hello/bootstrap
 KBS_HOST=${KBS_HOST:-trustee-bootstrap-kbs.trustee-bootstrap.svc.cluster.local}
-RESOURCE=${RESOURCE:-default/hello/bootstrap}
-THRESHOLD=${THRESHOLD:-2} HOLDERS=${HOLDERS:-alice,bob}
-# TDX collateral, trimmed from the Secret the pattern already collects.
-COLLATERAL_SECRET=${COLLATERAL_SECRET:-tdx-collateral} COLLATERAL_NS=${COLLATERAL_NS:-trustee-operator-system}
-FMSPC=${FMSPC:-B0C06F000000} # this node's PCK; the quote's fmspc must be in the trim
+ROSTER=(alice bob) # fixed 2-of-2: e2e.sh unlocks with the same two operators
+# TDX collateral: a locally collected file first, the pattern's Secret second.
+COLLATERAL_SECRET=tdx-collateral COLLATERAL_NS=trustee-operator-system
+COLLATERAL_LOCAL=$HOME/.coco-pattern/dcap-offline/platform_collaterals.json
+COLLATERAL_FILE=${COLLATERAL_FILE:-}
+FMSPC=${FMSPC:-} # required: this platform's PCK family (see preflight)
 REFVALUES_FILE=${REFVALUES_FILE:-$HOME/.coco-pattern/firmware-reference-values.json}
 VALUES=${VALUES:-$REPO_ROOT/charts/coco-supported/trustee-bootstrap/values.yaml} # overridable for tests
 POC=$REPO_ROOT/scripts/trustee-bootstrap-poc
@@ -32,10 +35,11 @@ need() { for c in "$@"; do command -v "$c" >/dev/null || die "missing $c"; done;
 tighten_state() { chmod -R go-rwx "$STATE" 2>/dev/null || true; } # umask covers only this run
 
 preflight() {
-    need oc openssl python3 base64
+    need oc openssl python3 base64 sha256sum
     [ -x "$TB" ] || die "no trustee-bootstrap at $TB (see $POC/README.md)"
     [ -f "$TB_SRC/deploy/examples/trustee-config/kbs.toml" ] || die "no trustee-bootstrap source at $TB_SRC"
     [ -f "$REFVALUES_FILE" ] || die "no $REFVALUES_FILE (run: make collect-firmware-refvals)"
+    [ -n "$FMSPC" ] || die "set FMSPC to this platform's PCK FMSPC (12 hex digits, e.g. B0C06F000000): it is a tcbinfos[].fmspc in the collateral, and the PCK certificate inside any TDX quote"
     oc whoami >/dev/null || die "oc is not logged in"
     mkdir -p "$TREE/storage/kbs" "$TREE/storage/repository" "$TREE/storage/reference_value" "$CARGO"
     tighten_state
@@ -45,29 +49,59 @@ preflight() {
 # chart pins the manifest digest (the helper checks it): committing it is
 # the channel the cluster host cannot change.
 key_ceremony() {
-    local dir=$STATE/ceremony
-    if [ ! -f "$dir/ceremony.json" ]; then
-        log "key ceremony: K=$THRESHOLD of N=${HOLDERS//,/ }"
+    local dir=$STATE/ceremony holders
+    holders=$(printf '%s,' "${ROSTER[@]}")
+    if [ -f "$dir/ceremony.json" ]; then
+        ceremony_ok "$dir" || die "the ceremony in $dir is incomplete or not 2-of-2 (${ROSTER[*]}); move $dir aside (do not delete it) and re-run"
+    else
+        log "key ceremony: K=2 of N=${ROSTER[*]}"
         mkdir -p "$dir"
-        "$TB" ceremony split --threshold "$THRESHOLD" --holders "$HOLDERS" --out-dir "$dir"
+        "$TB" ceremony split --threshold 2 --holders "${holders%,}" --out-dir "$dir"
+        ceremony_ok "$dir" || die "the ceremony split in $dir is incomplete; move $dir aside (do not delete it) and re-run"
     fi
     MANIFEST_SHA=$(sha256sum "$dir/ceremony.json" | cut -d' ' -f1)
     sed -i "s/^ceremonyManifestSha256: .*/ceremonyManifestSha256: \"$MANIFEST_SHA\"/" "$VALUES"
     grep -q "^ceremonyManifestSha256: \"$MANIFEST_SHA\"$" "$VALUES" || die "could not pin the digest in $VALUES"
 }
 
+# The CLI writes the manifest before the shares, so a manifest alone is not a
+# ceremony and cannot unlock the bundle.
+ceremony_ok() {
+    local dir=$1 h
+    [ -s "$dir/ceremony.json" ] || return 1
+    for h in "${ROSTER[@]}"; do [ -s "$dir/$h.share" ] || return 1; done
+    python3 - "$dir/ceremony.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+if doc.get("threshold") != 2:
+    sys.exit(f"threshold is {doc.get('threshold')}, not 2")
+PY
+}
+
 # The CVM's verifier reads collaterals from this file (pki points kbs.toml
-# at it), so the guest needs no egress. The Secret's copy covers every FMSPC
-# Intel lists, which would not fit the bundle's 1 MiB ConfigMap cap: keep
-# this platform's FMSPC and the TEE-wide entries — exactly the keys the
-# verifier reads (deps/verifier/src/intel_dcap, Trustee v0.22.0).
+# at it), so the guest needs no PCS egress. Only this platform's FMSPC and
+# the TEE-wide entries are kept — exactly the keys the verifier reads
+# (deps/verifier/src/intel_dcap, Trustee v0.22.0) — because the Secret's
+# copy covers every FMSPC Intel lists and would not fit the bundle's cap.
 collateral() {
+    local dest=$TREE/dcap/platform_collaterals.json src
     mkdir -p "$TREE/dcap"
-    oc -n "$COLLATERAL_NS" get secret "$COLLATERAL_SECRET" \
-        -o jsonpath="{.data.platform_collaterals\.json}" | base64 -d \
-        >"$TREE/dcap/platform_collaterals.json"
-    [ -s "$TREE/dcap/platform_collaterals.json" ] || die "no platform_collaterals.json in $COLLATERAL_SECRET/$COLLATERAL_NS"
-    python3 - "$TREE/dcap/platform_collaterals.json" "$FMSPC" <<'PY'
+    if [ -n "$COLLATERAL_FILE" ]; then
+        [ -f "$COLLATERAL_FILE" ] || die "no collateral file at $COLLATERAL_FILE (run: make collect-dcap-collateral)"
+        cp "$COLLATERAL_FILE" "$dest"
+        src=$COLLATERAL_FILE
+    elif [ -f "$COLLATERAL_LOCAL" ]; then
+        cp "$COLLATERAL_LOCAL" "$dest"
+        src=$COLLATERAL_LOCAL
+    elif oc -n "$COLLATERAL_NS" get secret "$COLLATERAL_SECRET" \
+        -o jsonpath="{.data.platform_collaterals\.json}" 2>/dev/null |
+        base64 -d >"$dest" 2>/dev/null && [ -s "$dest" ]; then
+        src="Secret $COLLATERAL_SECRET/$COLLATERAL_NS"
+    else
+        die "no TDX collateral: set COLLATERAL_FILE, or run 'make collect-dcap-collateral' (writes $COLLATERAL_LOCAL), or have Secret $COLLATERAL_SECRET/$COLLATERAL_NS from an installed pattern"
+    fi
+    log "collateral: from $src"
+    python3 - "$dest" "$FMSPC" <<'PY'
 import json, sys
 path, fmspc = sys.argv[1:3]
 doc = json.load(open(path))
@@ -80,7 +114,7 @@ keep = ("pckcacrl", "qeidentity", "qeidentity_early", "tdqeidentity",
 out = {"platforms": doc.get("platforms", []), "collaterals": {"tcbinfos": mine, **{k: col[k] for k in keep if k in col}}}
 json.dump(out, open(path, "w"), separators=(",", ":"))
 PY
-    log "collateral: FMSPC $FMSPC only ($(stat -c %s "$TREE/dcap/platform_collaterals.json") bytes)"
+    log "collateral: FMSPC $FMSPC only ($(stat -c %s "$dest") bytes)"
 }
 
 # Trustee's TLS certificate must name a host no public CA can certify (`seal`
@@ -94,8 +128,13 @@ pki() {
 collateral_service = "file://$TRUSTEE_ROOT/dcap/platform_collaterals.json"
 tcb_update_type = "early"
 EOF
-    if [ -f "$TREE/tls.key" ] && [ "${ROTATE_TLS:-0}" != 1 ]; then
-        log "pki: reusing Trustee's TLS key and certificate"
+    local f any=0
+    for f in tls.key tls.crt as-signer.key as-signer.crt admin.pub; do
+        if [ -e "$TREE/$f" ]; then any=1; fi
+    done
+    if [ "$any" = 1 ] && [ "${ROTATE_TLS:-0}" != 1 ]; then
+        pki_reusable || die "the local PKI is incomplete or does not name $KBS_HOST; re-run with ROTATE_TLS=1 to reissue"
+        log "pki: reusing Trustee's TLS key, certificate and signers ($KBS_HOST)"
         return
     fi
     openssl ecparam -name prime256v1 -genkey -noout -out "$TREE/tls.key"
@@ -107,21 +146,35 @@ EOF
     openssl genpkey -algorithm ed25519 | openssl pkey -pubout -out "$TREE/admin.pub"
 }
 
+# A key without its certificate, a missing signer, or a certificate for another
+# host all surface later as TLS errors, so only a complete matching set is reused.
+pki_reusable() {
+    local f
+    for f in tls.key tls.crt as-signer.key as-signer.crt admin.pub; do
+        [ -s "$TREE/$f" ] || return 1
+    done
+    [ "$(openssl x509 -in "$TREE/tls.crt" -noout -pubkey)" = "$(openssl pkey -in "$TREE/tls.key" -pubout)" ] || return 1
+    openssl x509 -in "$TREE/tls.crt" -noout -ext subjectAltName |
+        tr ',' '\n' | tr -d ' \t' | grep -qxF "DNS:$KBS_HOST"
+}
+
 # The Init-Data TOMLs come from the templates next to this script; the
 # reference values go in the KBS RVPS layout the CLI's policy build expects.
 # KBS's LocalFs layout encodes "/" in the resource path as \x2F.
 build_tree() {
     : "${SECRET_VALUE:?set SECRET_VALUE to the value the workload should receive}"
-    WORK_INIT_SHA=$(python3 - "$STATE" "$KBS_HOST" "$REFVALUES_FILE" "$POC" <<'PY'
+    rm -rf "$STAGE"
+    mkdir -p "$STAGE"
+    WORK_INIT_SHA=$(python3 - "$TREE" "$STAGE" "$KBS_HOST" "$REFVALUES_FILE" "$POC" <<'PY'
 import hashlib, json, sys
-state, host, refvals, poc = sys.argv[1:5]
+tree, stage, host, refvals, poc = sys.argv[1:6]
 subs = {"POLICY": open(f"{poc}/agent-policy.rego").read(),
-        "KBS_HOST": host, "CERT": open(f"{state}/tree/tls.crt").read()}
+        "KBS_HOST": host, "CERT": open(f"{tree}/tls.crt").read()}
 for name in ("cvm", "work"):
     body = open(f"{poc}/{name}-init.toml.tpl").read()
     for k, v in subs.items():
         body = body.replace("{{" + k + "}}", v)
-    open(f"{state}/{name}-init.toml", "w").write(body)
+    open(f"{stage}/{name}-init.toml", "w").write(body)
 values = json.load(open(refvals))
 # The four claims the stock policy needs for `hardware`/`configuration`; the
 # two event-log claims let its `executables` rule take the stronger tier
@@ -132,17 +185,17 @@ if missing:
     sys.exit(f"{refvals} has no reference value for {', '.join(missing)}")
 for name in needed:
     json.dump({"version": "0.1.0", "name": name, "expiration": "2099-12-31T00:00:00Z",
-               "value": values[name]}, open(f"{state}/tree/storage/reference_value/{name}", "w"),
+               "value": values[name]}, open(f"{tree}/storage/reference_value/{name}", "w"),
               sort_keys=True)
-json.dump({n: values[n] for n in needed}, open(f"{state}/reference-values.json", "w"),
+json.dump({n: values[n] for n in needed}, open(f"{stage}/reference-values.json", "w"),
           indent=2, sort_keys=True)
 # The CVM's KBS resource policy — the piece trustee-bootstrap does not
 # provide (its policy build writes the *Operator Verifier's* policy, not the
 # CVM's): the secret goes only to a TEE the Attestation Service marked
 # affirming whose Init-Data digest is exactly the workload's. TDX pads the
 # digest to MRCONFIGID's 48 bytes.
-work_sha = hashlib.sha256(open(f"{state}/work-init.toml", "rb").read()).hexdigest()
-open(f"{state}/tree/storage/kbs/resource-policy.rego", "w").write('''package policy
+work_sha = hashlib.sha256(open(f"{stage}/work-init.toml", "rb").read()).hexdigest()
+open(f"{tree}/storage/kbs/resource-policy.rego", "w").write('''package policy
 
 import rego.v1
 
@@ -166,35 +219,50 @@ PY
     rm -rf "$TREE/storage/repository" "$TREE/storage/attestation_service_policy"
     mkdir -p "$TREE/storage/repository"
     printf '%s' "$SECRET_VALUE" >"$TREE/storage/repository/$safe"
+}
+
+# Local inputs must describe the generation the cluster has: they only leave
+# staging once the seal has committed.
+commit_state() {
+    mv -f "$STAGE/cvm-init.toml" "$STAGE/work-init.toml" "$STAGE/reference-values.json" "$STATE"
+    rm -rf "$STAGE"
     log "init-data: cvm + workload TOMLs in $STATE (workload sha256 $WORK_INIT_SHA), resource $RESOURCE"
 }
 
 # One digest over every file in the tree (the workload Init-Data reaches it
 # through the resource policy); a changed one is an error unless RESEAL=1.
+# The generation commits in one step — bundle, certificate, and the metadata
+# naming both — so a crash cannot pair a new bundle with old inputs.
 seal_bundle() {
-    local fingerprint
+    local fingerprint want_in want_bundle
     fingerprint=$(find "$TREE" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
-    if [ -f "$CARGO/bundle.age" ] && [ "${RESEAL:-0}" != 1 ]; then
-        if [ "$(cat "$CARGO/inputs.sha256" 2>/dev/null)" = "$fingerprint" ]; then
-            BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
-            log "bundle: reusing $CARGO/bundle.age; RESEAL=1 re-seals"
-            if [ "${PURGE_PLAINTEXT:-0}" = 1 ]; then purge_plaintext; fi
+    if [ -f "$CARGO/generation" ] && [ "${RESEAL:-0}" != 1 ]; then
+        want_in=$(awk '$1 == "inputs" {print $2}' "$CARGO/generation")
+        want_bundle=$(awk '$1 == "bundle" {print $2}' "$CARGO/generation")
+        if [ "$want_in" = "$fingerprint" ] && [ -f "$CARGO/bundle.age" ] &&
+            [ "$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)" = "$want_bundle" ]; then
+            BUNDLE_SHA=$want_bundle
+            log "bundle: reusing $CARGO/bundle.age (sha256 $BUNDLE_SHA); RESEAL=1 re-seals"
             return
         fi
-        die "the sealed inputs changed; re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"
+        die "the sealed inputs or the committed bundle changed; re-run with RESEAL=1 and tell the Security Operators the bundle digest moved"
     fi
-    "$TB" seal --manifest "$STATE/ceremony/ceremony.json" --output "$CARGO/bundle.age" "$TREE" >"$CARGO/seal.out"
-    BUNDLE_SHA=$(sha256sum "$CARGO/bundle.age" | cut -d' ' -f1)
-    echo "$fingerprint" >"$CARGO/inputs.sha256"
-    log "sealed: sha256 $BUNDLE_SHA ($(stat -c %s "$CARGO/bundle.age") bytes, cap 1048576)"
-    cp "$TREE/tls.crt" "$CARGO/tls.crt"
+    "$TB" seal --manifest "$STATE/ceremony/ceremony.json" --output "$CARGO/.bundle.age.tmp" "$TREE" >"$CARGO/seal.out"
+    [ -s "$CARGO/.bundle.age.tmp" ] || die "seal produced no bundle"
+    BUNDLE_SHA=$(sha256sum "$CARGO/.bundle.age.tmp" | cut -d' ' -f1)
+    cp "$TREE/tls.crt" "$CARGO/.tls.crt.tmp"
+    printf 'inputs %s\nbundle %s\n' "$fingerprint" "$BUNDLE_SHA" >"$CARGO/.generation.tmp"
+    mv -f "$CARGO/.tls.crt.tmp" "$CARGO/tls.crt"
+    mv -f "$CARGO/.bundle.age.tmp" "$CARGO/bundle.age"
+    mv -f "$CARGO/.generation.tmp" "$CARGO/generation" # the commit: metadata last
     tighten_state # `seal` may run with a different umask
-    if [ "${PURGE_PLAINTEXT:-0}" = 1 ]; then purge_plaintext; fi
+    log "sealed: sha256 $BUNDLE_SHA ($(stat -c %s "$CARGO/bundle.age") bytes)"
 }
 
-# Opt-in: re-sealing needs the tree, and once the bundle exists nothing here
-# is needed again ($CARGO/tls.crt is public).
+# Opt-in, and only after the cluster stores the bundle: the tree is plaintext
+# while it exists, but a failure before publication must not destroy it.
 purge_plaintext() {
+    [ "${PURGE_PLAINTEXT:-0}" = 1 ] || return 0
     rm -rf "$TREE" "$STATE"/tls.*
     log "purged: the plaintext tree and the TLS signing material"
 }
@@ -203,24 +271,38 @@ purge_plaintext() {
 # (the helper checks the manifest digest, each Share names the bundle
 # digest), and the certificate is public.
 publish() {
-    local ns
+    local ns size
+    size=$(stat -c %s "$CARGO/bundle.age")
+    # A 1 MiB ConfigMap holds ~700 kB in base64: fail before touching the
+    # published copy, which a new CVM still needs.
+    [ "$size" -le 700000 ] || die "the sealed bundle is $size bytes, over the 700000 a ConfigMap can carry; collect less collateral or re-seal"
     for ns in "$NS_TRUSTEE" "$NS_WORK"; do
-        oc get namespace "$ns" >/dev/null 2>&1 || oc create namespace "$ns"
+        oc get namespace "$ns" >/dev/null 2>&1 || oc create namespace "$ns" >/dev/null
     done
-    oc create configmap trustee-ceremony-manifest -n "$NS_TRUSTEE" \
-        --from-file=ceremony.json="$STATE/ceremony/ceremony.json" \
-        --dry-run=client -o yaml | oc apply -f -
-    # Replace, not apply: a too-large bundle (1 MiB cap) must fail loudly
-    # here rather than leave a stale one mounted in the CVM.
-    oc delete configmap trustee-sealed-bundle -n "$NS_TRUSTEE" --ignore-not-found >/dev/null
-    oc create configmap trustee-sealed-bundle -n "$NS_TRUSTEE" \
-        --from-file=bundle.age="$CARGO/bundle.age" >/dev/null
-    for ns in "$NS_TRUSTEE" "$NS_WORK"; do
-        oc create configmap trustee-bootstrap-kbs-cert -n "$ns" \
-            --from-file=tls.crt="$CARGO/tls.crt" --dry-run=client -o yaml | oc apply -f -
-    done
+    publish_cm "$NS_TRUSTEE" trustee-ceremony-manifest "ceremony.json=$STATE/ceremony/ceremony.json"
+    publish_cm "$NS_TRUSTEE" trustee-sealed-bundle "bundle.age=$CARGO/bundle.age"
+    # Only the workload's unlock gate mounts the certificate.
+    publish_cm "$NS_WORK" trustee-bootstrap-kbs-cert "tls.crt=$CARGO/tls.crt"
     publish_initdata "$NS_TRUSTEE" trustee-bootstrap-cvm-initdata "$STATE/cvm-init.toml"
     publish_initdata "$NS_WORK" initdata "$STATE/work-init.toml"
+    assert_stored_bundle
+}
+
+# Create-or-update in place: a delete first would drop the last usable copy.
+publish_cm() {
+    oc create configmap "$2" -n "$1" --from-file="$3" --dry-run=client -o yaml | oc apply -f - >/dev/null
+}
+
+# The cluster must store the bytes that were sealed, not something near them.
+assert_stored_bundle() {
+    local stored
+    stored=$(oc -n "$NS_TRUSTEE" get configmap trustee-sealed-bundle -o json | python3 -c '
+import base64, hashlib, json, sys
+cm = json.load(sys.stdin)
+b = (cm.get("binaryData") or {}).get("bundle.age")
+raw = base64.b64decode(b) if b is not None else (cm.get("data") or {}).get("bundle.age", "").encode()
+print(hashlib.sha256(raw).hexdigest())')
+    [ "$stored" = "$BUNDLE_SHA" ] || die "the published bundle reads back as $stored, not $BUNDLE_SHA"
 }
 
 # INITDATA is the gzip+base64 form Kyverno injects as
@@ -246,7 +328,9 @@ key_ceremony
 pki
 build_tree
 seal_bundle
+commit_state
 publish
+purge_plaintext
 log "material ready"
 log "  ceremony manifest sha256 $MANIFEST_SHA — pinned in the chart, commit it"
 log "  sealed bundle sha256 $BUNDLE_SHA, workload init-data sha256 $WORK_INIT_SHA"

@@ -1,8 +1,8 @@
 # The workload's Init-Data: it pins the CVM's certificate and nothing else
 # about the CVM, and its digest is what the CVM's resource policy releases
 # the secret to. materialise.sh fills in the KBS host, the certificate and
-# the Kata Agent policy. The port is the Trustee CVM Service's, 8080 in
-# charts/coco-supported/trustee-bootstrap/values.yaml.
+# the Kata Agent policy. The port is a fixed contract with the chart: 8080,
+# the Trustee CVM Service.
 version = "0.1.0"
 algorithm = "sha256"
 
