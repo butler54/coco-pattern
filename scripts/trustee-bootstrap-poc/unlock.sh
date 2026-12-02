@@ -139,7 +139,10 @@ if ! "$TB" status --endpoint "$ENDPOINT"; then
 fi
 
 log "waiting for Trustee to serve"
-oc wait --for=condition=Available deployment/trustee-bootstrap-cvm -n "$NS_TRUSTEE" --timeout=180s
+# Not 180 s: after the helper publishes, the guest still has to unpack the KBS
+# image, which takes ~10-12 minutes on this platform. Anything shorter reports a
+# healthy unlock as a failure.
+oc wait --for=condition=Available deployment/trustee-bootstrap-cvm -n "$NS_TRUSTEE" --timeout=900s
 
 log "hello-bootstrap"
 ROUTE=$(oc get route hello-bootstrap -n "$NS_WORK" -o jsonpath='{.spec.host}' 2>/dev/null || true)
