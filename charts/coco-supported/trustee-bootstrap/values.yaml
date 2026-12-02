@@ -10,18 +10,16 @@
 # resource policy and the Init-Data that pins all of it — is created before the
 # first sync by scripts/trustee-bootstrap-poc/materialise.sh. See README.md.
 
-# Run 2: the Red Hat build-of-trustee image, served from the cluster's own
-# registry because a CoCo guest pulls its own images and registry.redhat.io
-# cannot be pulled anonymously (a guest has no credentials before the CVM's
-# KBS exists). Run 1 uses
-# ghcr.io/confidential-containers/key-broker-service:built-in-as-v0.22.0.
+# The upstream image with its built-in Attestation Service (Trustee v0.22.0,
+# the version trustee-bootstrap pins). See the POC report for why the Red Hat
+# build-of-trustee image cannot be delivered to a CoCo guest on this cluster.
 #
 # The helper image is pinned by digest (linux/amd64 — built per arch by
 # butler54/containers' standard-ghcr workflow; this deployment is x86 only).
 # The Init-Data names both images, so a tag would make the measured digest
 # drift: change these only together with a new Init-Data.
 helperImage: ghcr.io/butler54/trustee-bootstrap-helper@sha256:eae74da8e0507d19889716d6fbe6a0bee6836186b2069955456562658cfcb69e
-kbsImage: image-registry.openshift-image-registry.svc.cluster.local:5000/trustee-bootstrap/trustee-rhel9:latest
+kbsImage: ghcr.io/confidential-containers/key-broker-service:built-in-as-v0.22.0@sha256:c1960cb4df0b1bdc0e4309f97dc65b0a1a777a92dabb2211acb45542f906c625
 
 # SHA-256 of the Ceremony Manifest, in lowercase hex. The helper refuses any
 # manifest with another digest (its Init-Data pins this argument). The Key
