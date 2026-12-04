@@ -22,6 +22,8 @@ log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 [ -x "$TB" ] || die "no trustee-bootstrap at $TB (see $POC/README.md)"
+oc -n "$NS_TRUSTEE" get deployment trustee-bootstrap-cvm >/dev/null 2>&1 ||
+    die "no Trustee CVM in $NS_TRUSTEE: install the pattern first (README, Run)"
 [ -s "$STATE/bundle.age" ] || die "no $STATE/bundle.age: run $POC/materialise.sh first"
 for f in cvm-init.toml reference-values.json; do
     [ -s "$STATE/$f" ] || die "no $STATE/$f: run $POC/materialise.sh first"
