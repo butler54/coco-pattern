@@ -770,7 +770,7 @@ the pinned policy (Day 2 / upgrades)" for the full two-stage procedure.
 ```
 
 Once KBS is Running, `make refresh-pinned-policy` verifies the full
-chain end to end — the generated policy, the `security-policy` Secret
+chain end-to-end — the generated policy, the `security-policy` Secret
 key ESO materialized, and the bytes the KBS actually serves (restarting
 the KBS pod if the snapshot is older than the Secret) — before any CoCo
 workload boots.

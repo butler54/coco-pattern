@@ -237,7 +237,7 @@ Skipping stages 1–3 is the trap: the flip's ConfigMap churn rolls the KBS onto
 2. `make refresh-pinned-policy` — compares generation, Secret and served bytes; if the served snapshot is stale it deletes the KBS pod (kubelet recreates it in the operator-managed ReplicaSet; `oc rollout restart` would be reverted) and re-verifies.
 3. Roll the CoCo workloads.
 
-**Diagnosing a stale or missing `pinned` key.** Symptoms: every new CoCo pod in `CreateContainerError` with a CDH `Get resource failed` (policy 404 — the Secret lacked the key at KBS start), or `Policy `reject` rejects image <just-added-or-removed ref>` against a digest vault already allows (the KBS serves a stale snapshot). Confirm by comparing the served bytes with the Secret:
+**Diagnosing a stale or missing `pinned` key.** Symptoms: every new CoCo pod in `CreateContainerError` with a CDH `Get resource failed` (policy 404 — the Secret lacked the key at KBS start), or a `Denied by policy` rejection of a digest vault already allows (the KBS serves a stale snapshot). Confirm by comparing the served bytes with the Secret:
 
 ```shell
 oc exec -n trustee-operator-system deploy/trustee-deployment -- \
