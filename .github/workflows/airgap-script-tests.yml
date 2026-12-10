@@ -62,15 +62,23 @@ jobs:
         run: pip install pytest pyyaml
 
       - name: bash -n (syntax)
-        run: bash -n scripts/verify/pinned-policy-gate.sh
+        run: |
+          bash -n scripts/verify/pinned-policy-gate.sh
+          bash -n scripts/refresh-pinned-policy.sh
+          bash -n tests/test-refresh-pinned-policy.sh
 
       - name: shellcheck
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/verify/pinned-policy-gate.sh
+          shellcheck scripts/verify/pinned-policy-gate.sh \
+            scripts/refresh-pinned-policy.sh \
+            tests/test-refresh-pinned-policy.sh
 
       - name: Generator unit tests
         run: python -m pytest tests/test_pinned_policy.py -v
+
+      - name: Refresh-target mocked-oc tests
+        run: bash tests/test-refresh-pinned-policy.sh
 
       - name: Render gate (connected + airgap workload renders)
         run: ./scripts/verify/pinned-policy-gate.sh

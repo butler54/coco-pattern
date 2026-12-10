@@ -9,6 +9,10 @@ include Makefile-common
 gen-secrets: ## Generate KBS keys, sealed-secrets signing key, and values-secret template
 	@scripts/gen-secrets.sh
 
+.PHONY: refresh-pinned-policy
+refresh-pinned-policy: ## Verify vault→Secret→KBS delivery of the image policy; restart KBS if it serves stale bytes
+	@scripts/refresh-pinned-policy.sh
+
 .PHONY: cache-keys
 cache-keys: ## Download Red Hat signing keys from official sources to ~/.coco-pattern/
 	@mkdir -p ~/.coco-pattern
