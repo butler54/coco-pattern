@@ -7,7 +7,7 @@ COCO_SECRETS_DIR="${HOME}/.coco-pattern"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VALUES_FILE="${HOME}/values-secret-coco-pattern.yaml"
 
-mkdir -p ${COCO_SECRETS_DIR}
+mkdir -p "${COCO_SECRETS_DIR}"
 
 ## Ensure both platform-specific reference-value files exist. The
 ## values-secret template enables pcrStash (Azure) and firmwareReferenceValues
@@ -57,7 +57,8 @@ if [ ! -f "${VALUES_FILE}" ]; then
 	echo "IMPORTANT: Created values-secret file at ${VALUES_FILE}"
 	echo "========================================================================"
 	echo
-	cp "${SCRIPT_DIR}/../values-secret.yaml.template" "${VALUES_FILE}"
+	# 0600: the generated file holds the pattern's secrets
+	install -m 600 "${SCRIPT_DIR}/../values-secret.yaml.template" "${VALUES_FILE}"
 	echo "ACTION REQUIRED: Review and customize this file before deploying:"
 	echo
 	echo "  For Azure deployments:"
@@ -84,9 +85,11 @@ if [ ! -f "${VALUES_FILE}" ]; then
 	echo "  Security policies:"
 	echo "    - Default is 'pinned': default-deny with a digest-pinned"
 	echo "      allow-list generated from charts/coco-supported/*/values.yaml"
-	echo "      (the marked 'pinned' block was just spliced in)"
+	echo "      (the generation step at the end of this script splices the"
+	echo "      marked 'pinned' block into this file)"
 	echo "    - Run 'make gen-secrets' after changing any workload image;"
-	echo "      export MIRROR_REGISTRY first on a disconnected install so"
+	echo "      on a disconnected install generate on the deploy branch (or"
+	echo "      export MIRROR_REGISTRY to match global.mirrorRegistry) so"
 	echo "      the block also carries mirror-rewritten allow keys"
 	echo "    - Dev/testing escape hatch: set global.coco.securityPolicyFlavour"
 	echo "      back to 'insecure' (or 'signed' with cosign keys) in"
@@ -101,11 +104,16 @@ fi
 ## replaces the AIRGAP-PINNED-POLICY marked block in an existing file,
 ## inserts it after the last securityPolicyConfig flavour in files
 ## generated before the markers existed, and fills the placeholder in a
-## first-run copy). The allow-list is digest-locked to the workload
-## chart values; export MIRROR_REGISTRY to also emit mirror-rewritten
-## keys for a disconnected install. This must run BEFORE the first
-## 'make load-secrets' of a fresh cluster: trustee (v1.2.1) serves
-## secret resources from its start-time mount and does not restart on
-## Secret changes, so a missing pinned key would fail every CoCo pod
-## closed while the initdata calls kbs:///default/security-policy/pinned.
+## first-run copy; an unchanged file is not rewritten). The allow-list is
+## digest-locked to the workload chart values. Generating requires
+## python3 with PyYAML on this host. Mirror-rewritten allow keys derive
+## from global.airgap/global.mirrorRegistry in the working-copy
+## values-global.yaml (export MIRROR_REGISTRY only if it matches that
+## value — the generator refuses a mismatch); a disconnected install
+## must therefore generate on its deploy branch. This must run BEFORE
+## the first 'make load-secrets' of a fresh cluster: trustee (v1.2.1)
+## serves secret resources from its start-time mount and does not
+## restart on Secret changes, so a missing pinned key would fail every
+## CoCo pod closed while the initdata calls
+## kbs:///default/security-policy/pinned.
 python3 "${SCRIPT_DIR}/gen-pinned-policy.py" --splice "${VALUES_FILE}"
