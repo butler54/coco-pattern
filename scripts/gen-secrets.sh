@@ -82,10 +82,30 @@ if [ ! -f "${VALUES_FILE}" ]; then
 	echo "    - See airgap/DEPLOY-RUNBOOK.md for the full deployment procedure"
 	echo
 	echo "  Security policies:"
-	echo "    - Default is 'insecure' (accepts all images)"
-	echo "    - For production, configure 'signed' policy with cosign keys"
+	echo "    - Default is 'pinned': default-deny with a digest-pinned"
+	echo "      allow-list generated from charts/coco-supported/*/values.yaml"
+	echo "      (the marked 'pinned' block was just spliced in)"
+	echo "    - Run 'make gen-secrets' after changing any workload image;"
+	echo "      export MIRROR_REGISTRY first on a disconnected install so"
+	echo "      the block also carries mirror-rewritten allow keys"
+	echo "    - Dev/testing escape hatch: set global.coco.securityPolicyFlavour"
+	echo "      back to 'insecure' (or 'signed' with cosign keys) in"
+	echo "      values-global.yaml"
 	echo
 	echo "File location: ${VALUES_FILE}"
 	echo "========================================================================"
 	echo
 fi
+
+## Splice in the generated `pinned` security-policy field (idempotent:
+## replaces the AIRGAP-PINNED-POLICY marked block in an existing file,
+## inserts it after the last securityPolicyConfig flavour in files
+## generated before the markers existed, and fills the placeholder in a
+## first-run copy). The allow-list is digest-locked to the workload
+## chart values; export MIRROR_REGISTRY to also emit mirror-rewritten
+## keys for a disconnected install. This must run BEFORE the first
+## 'make load-secrets' of a fresh cluster: trustee (v1.2.1) serves
+## secret resources from its start-time mount and does not restart on
+## Secret changes, so a missing pinned key would fail every CoCo pod
+## closed while the initdata calls kbs:///default/security-policy/pinned.
+python3 "${SCRIPT_DIR}/gen-pinned-policy.py" --splice "${VALUES_FILE}"
