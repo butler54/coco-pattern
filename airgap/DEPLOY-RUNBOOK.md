@@ -258,16 +258,22 @@ conventions and falls back to the repository template — it never reads a
 repo-local generated file.
 
 ```bash
+```bash
 # Generate (writes to ~/values-secret-<pattern>.yaml).
 # Also (re)generates the marked pinned default-deny policy block —
 # idempotent on an existing file (AIRGAP-PINNED-POLICY markers; an
 # older marker-less file gets the block inserted after the last
-# securityPolicyConfig flavour). Run BEFORE the first 'make
-# load-secrets' of a fresh cluster: trustee (v1.2.1) mounts secret
-# resources at KBS start and does not roll on Secret changes, so a
-# missing pinned key fails every CoCo pod closed. Disconnected
-# installs: export MIRROR_REGISTRY first so the block also carries
-# mirror-rewritten allow keys (see scripts/gen-pinned-policy.py).
+# securityPolicyConfig flavour); an unchanged re-run does not even
+# rewrite the file. Run BEFORE the first 'make load-secrets' of a fresh
+# cluster: trustee (v1.2.1) mounts secret resources at KBS start and
+# does not roll on Secret changes, so a missing pinned key fails every
+# CoCo pod closed. The mirror-rewritten allow keys derive from
+# global.mirrorRegistry in this branch's values-global.yaml (the same
+# value the workload charts render); export MIRROR_REGISTRY only if it
+# matches that value — the generator refuses a mismatch and hard-fails
+# airgap with no usable mirror root. Generating needs python3 with
+# PyYAML on the disconnected host (make load-secrets already requires
+# them for the vault loader).
 make gen-secrets
 
 # Uncomment airgap blocks (registry CA, bootstrap secrets)
@@ -323,6 +329,11 @@ tpl in `values-baremetal.yaml`): the airgap overlay is
 its `airgap/imageset-config-<minor>.yaml`.
 
 - `global.mirrorRegistry` must equal `$MIRROR_REGISTRY` (org path included).
+  This is now enforced at generation time: the pinned-policy generator reads
+  the working-copy `values-global.yaml`, hard-fails while `global.airgap` is
+  true and the root is unset/placeholder, refuses a `MIRROR_REGISTRY` that
+  disagrees with it, and derives the mirror keys from the values root — so
+  generate on this branch (no new shell env required).
 
 #### Workload image rewrite (`<chart>.image` helpers)
 
@@ -733,6 +744,19 @@ oc delete pod -n hello-openshift --all
 oc delete pod -n kbs-access --all
 ```
 
+The **image policy** has its own, quieter staleness mode that this
+recreation does not fix: the KBS serves the `security-policy` Secret's
+keys from a snapshot taken at **pod start** (trustee-operator v1.2.1
+secret-converter) and does not roll on Secret changes. If you add or
+revoke a workload digest on a running install, `make gen-secrets &&
+make load-secrets` updates vault and the Secret but NOT the bytes the
+KBS serves — a revoked digest stays allowed until the KBS pod is
+recreated. Verify and converge with `make refresh-pinned-policy` (it
+byte-compares the generation, the Secret and the served bytes, and
+restarts the KBS pod if they diverge — a pod delete, because the
+operator reverts a rollout restart); see the readme section "Updating
+the pinned policy (Day 2 / upgrades)" for the full two-stage procedure.
+
 ---
 
 ## Phase D: Secrets and Attestation
@@ -744,6 +768,12 @@ oc delete pod -n kbs-access --all
 ./pattern.sh make load-secrets
 
 ```
+
+Once KBS is Running, `make refresh-pinned-policy` verifies the full
+chain end to end — the generated policy, the `security-policy` Secret
+key ESO materialized, and the bytes the KBS actually serves (restarting
+the KBS pod if the snapshot is older than the Secret) — before any CoCo
+workload boots.
 
 ### D-2: PCK Provisioning (parallel with D-1)
 

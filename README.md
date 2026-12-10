@@ -207,10 +207,45 @@ By default the pattern enforces a strict `pinned` image security policy inside e
 - Every pull of content **not already in that VM's image cache** is evaluated by exact reference: no image bytes can enter a confidential VM unless the requested reference is on the allow-list. Policy fetch failures are fail-closed.
 - **Within a single pod VM**, content already admitted under an allow-listed reference may be reused by another container in the same VM under a different reference (e.g. a by-tag alias) without re-evaluation — the image cache in the shipped guest payload (image-rs, guest-components v0.20.0 as carried by kata-containers 3.31.0) is keyed by content, and its lookup precedes policy re-check. This is a limit of the reference-level guarantee, not of content admission: no uncached image can run, and the reuse is confined to the one pod VM that already admitted the content. It is not a cluster admission boundary; only workload-spec authors (and whoever can create pods on the CoCo runtime classes) can construct such a pod. Tracked upstream: [confidential-containers/guest-components#1972](https://github.com/confidential-containers/guest-components/issues/1972).
 - The allow-list is **generated** from `charts/coco-supported/*/values.yaml` (`image`/`initImage`) by `scripts/gen-secrets.sh`; every key is a digest-pinned reference, byte-identical to what the pods render (the guest-side engine, image-rs, matches whole references exactly — a key that differs by a tag never matches).
-- Adding a workload: pin its image (digest, no tag) in its chart values, re-run `make gen-secrets`, then `make load-secrets`; the vault → ESO → KBS chain delivers the updated policy to newly created pods.
+- Adding a workload: pin its image (digest, no tag) in its chart values, then follow [Updating the pinned policy (Day 2 / upgrades)](#updating-the-pinned-policy-day-2--upgrades) — the update reaches the cluster in verified stages, not as one automatic push.
 - Disconnected installs: the mirror-rewritten keys derive from `global.mirrorRegistry` in the working-copy `values-global.yaml` — the same value the workload charts render — when `global.airgap` is true (export `MIRROR_REGISTRY` only to match it; the generator refuses a mismatch).
 - A guest VM fetches the policy once, at its first image pull — a policy change affects newly created pods only (roll the workloads to converge).
 - Development escape hatch: `global.coco.securityPolicyFlavour` in `values-global.yaml` selects any delivered flavour (`pinned`, `insecure`, `reject`, `signed`, `redhat-secure-*`). See `docs/CONTAINER-SIGNING-BLOCKER.md` for why signature verification is not the default.
+
+### Updating the pinned policy (Day 2 / upgrades)
+
+The allow-list travels vault → ESO (`security-policy` Secret) → KBS. Two verified behaviors of trustee-operator **v1.2.1** make the safe sequence non-obvious:
+
+- Each guest VM fetches the policy **once**, at its first image pull — new content reaches only newly created pods.
+- The KBS serves its secret resources from a **snapshot taken at pod start** (the operator's `secret-converter` copies each Secret key once). Nothing re-reads the `security-policy` Secret while the KBS pod runs, so a policy update that does not change the initdata bytes (same flavour, same URI) triggers **no restart at all** — the KBS keeps serving the old allow-list indefinitely, and no vault/ESO/ArgoCD/workload-health signal notices. A revoked digest stays allowed until the pod is recreated. `oc rollout restart` does **not** fix this: the operator owns the Deployment template, strips the restart annotation on its next reconcile and scales the new ReplicaSet back to zero — the original pod keeps serving. The working restart is a **pod-level delete**.
+
+`make refresh-pinned-policy` turns those mechanics into a self-verifying command: it regenerates the expected policy locally (bound to the working copy's `values-global.yaml`), byte-compares the `security-policy` Secret key against the generation, byte-compares the bytes the KBS pod actually serves (the converted storage file, read via a read-only exec) against the Secret, and — if the served snapshot is stale — deletes the KBS pod, waits for the replacement to be Ready and re-verifies. It never writes to vault. Run `make gen-secrets && make load-secrets` first.
+
+**Adopting the pinned default on an existing install (two-stage migration).** Do the secrets work **before** the branch sync flips the flavour:
+
+1. `make gen-secrets` — on a disconnected install, generate on the deploy branch whose `values-global.yaml` carries the mirror config (or export `MIRROR_REGISTRY` matching it), then `make load-secrets`.
+2. Wait for the ESO refresh (≈15 s) and verify the target Secret carries the key: `oc get secret security-policy -n trustee-operator-system -o jsonpath='{.data.pinned}' | base64 -d` must print the generated policy.
+3. `make refresh-pinned-policy` — verifies the Secret **and** the served content, restarting the KBS if the snapshot predates the key.
+4. Only now sync the flavour flip. The gzipper's initdata re-render changes the RVPS reference-value ConfigMap, and any watched-ConfigMap change auto-rolls the KBS through the operator's configmap-versions annotation — after the Secret is already correct, so the first post-flip KBS pod serves `pinned`.
+5. After the gzipper/RVPS convergence, roll the CoCo workloads (`oc delete pod -n hello-openshift --all`, and the other workload namespaces).
+
+Skipping stages 1–3 is the trap: the flip's ConfigMap churn rolls the KBS onto the **legacy Secret without `pinned`**, so every new CoCo pod fails closed at policy fetch (CDH `Get resource failed` / CreateContainerError), and the "regenerate + reload" you will run next fixes vault and ESO but rolls nothing — everything configurable looks green while new pods keep failing. Recovery is stage 3 (the pod-level restart).
+
+**Changing the allow-list while the cluster runs (adding or revoking an image digest).** Edit the chart value and commit, then:
+
+1. `make gen-secrets && make load-secrets`
+2. `make refresh-pinned-policy` — compares generation, Secret and served bytes; if the served snapshot is stale it deletes the KBS pod (kubelet recreates it in the operator-managed ReplicaSet; `oc rollout restart` would be reverted) and re-verifies.
+3. Roll the CoCo workloads.
+
+**Diagnosing a stale or missing `pinned` key.** Symptoms: every new CoCo pod in `CreateContainerError` with a CDH `Get resource failed` (policy 404 — the Secret lacked the key at KBS start), or `Policy `reject` rejects image <just-added-or-removed ref>` against a digest vault already allows (the KBS serves a stale snapshot). Confirm by comparing the served bytes with the Secret:
+
+```shell
+oc exec -n trustee-operator-system deploy/trustee-deployment -- \
+  cat '/opt/confidential-containers/storage/repository/default\x2Fsecurity-policy\x2Fpinned'
+oc get secret security-policy -n trustee-operator-system -o jsonpath='{.data.pinned}' | base64 -d
+```
+
+— which is exactly what `make refresh-pinned-policy` automates, including the restart and re-verify. Until the KBS pod is recreated, a removed digest remains allowed with **no signal anywhere**: vault, ESO, ArgoCD and the workload Application all stay green.
 
 ## Confidential computing virtual machine availability on Microsoft Azure
 
