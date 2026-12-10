@@ -189,11 +189,26 @@ Two sample applications are deployed on the cluster running confidential workloa
 - **hello-openshift**: Three pods demonstrating CoCo security boundaries:
   - `standard` — a regular Kubernetes pod (no confidential computing)
   - `secure` — a confidential container with a strict policy; `oc exec` is denied even for `kubeadmin`
-  - `insecure-policy` — a confidential container with a relaxed policy allowing `oc exec` (useful for testing the Confidential Data Hub)
+  - `insecure-policy` — a confidential container with a relaxed policy allowing `oc exec` (useful for testing the Confidential Data Hub). Note that its debug-initdata carries whatever image policy flavour is currently selected — it is only "insecure" while `global.coco.securityPolicyFlavour` is set back to `insecure`
 
   On Azure, each confidential pod runs on its own `Standard_DC2as_v5` Azure VM (visible in the Azure portal) using `runtimeClassName: kata-remote`. On bare metal, pods use `runtimeClassName: kata-cc` and run directly on the underlying TDX or SEV-SNP hardware.
 
 - **kbs-access**: A web service that retrieves and presents secrets obtained from the Trustee Key Broker Service (KBS) via the Confidential Data Hub (CDH). Useful for verifying end-to-end attestation and secret delivery in locked-down environments.
+
+Two expected-failure demonstrations complete the set (regular applications whose Deployments carry `argocd.argoproj.io/ignore-healthcheck: "true"`, so the deliberate failure does not degrade the Application's health):
+
+- **hello-failed** (baremetal topologies): attestation failure — the pod boots with initdata that is deliberately absent from the RVPS reference values, so the KBS refuses the session and the container never starts.
+- **hello-denied** (every workload topology): image-policy denial — valid initdata and a clean attestation, but the image is deliberately not in the pinned allow-list, so the in-guest pull fails with `Denied by policy`.
+
+### Image security policy
+
+By default the pattern enforces a strict `pinned` image security policy inside every confidential guest (guest VMs pull their images directly; each VM fetches the policy from KBS as `kbs:///default/security-policy/pinned`): **default-deny**, with an explicit allow-list of the workload images the pattern ships.
+
+- The allow-list is **generated** from `charts/coco-supported/*/values.yaml` (`image`/`initImage`) by `scripts/gen-secrets.sh`; every key is a digest-pinned reference, byte-identical to what the pods render (the guest-side engine, image-rs, matches whole references exactly — a key that differs by a tag never matches).
+- Adding a workload: pin its image (digest, no tag) in its chart values, re-run `make gen-secrets`, then `make load-secrets`; the vault → ESO → KBS chain delivers the updated policy to newly created pods.
+- Disconnected installs: export `MIRROR_REGISTRY` before `make gen-secrets` so the block also carries mirror-rewritten keys (`$MIRROR_REGISTRY/<repo>@sha256:<digest>`); connected installs skip them automatically.
+- A guest VM fetches the policy once, at its first image pull — a policy change affects newly created pods only (roll the workloads to converge).
+- Development escape hatch: `global.coco.securityPolicyFlavour` in `values-global.yaml` selects any delivered flavour (`pinned`, `insecure`, `reject`, `signed`, `redhat-secure-*`). See `docs/CONTAINER-SIGNING-BLOCKER.md` for why signature verification is not the default.
 
 ## Confidential computing virtual machine availability on Microsoft Azure
 

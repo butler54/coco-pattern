@@ -151,7 +151,9 @@ robots). Key content:
 - VP utility images (utility-container, imperative-container, pattern-install;
   the bootstrap's mirroring step verifies pattern-install is present in the
   mirror and fails fast if not)
-- Workload images (ubi9/httpd-24, ubi9/ubi)
+- Workload images (ubi9/httpd-24 digest-pinned; ubi9/ubi digest-pinned for
+  the kbs-access-curl init container, plus a by-tag entry for hello-denied's
+  deliberately non-pinned demo image)
 - Intel DCAP operator + QGS images
 - Kyverno images — `ghcr.io/kyverno/*` plus the hook images
   `registry.k8s.io/kubectl` and `ghcr.io/kyverno/readiness-checker`
@@ -256,7 +258,16 @@ conventions and falls back to the repository template — it never reads a
 repo-local generated file.
 
 ```bash
-# Generate (writes to ~/values-secret-<pattern>.yaml)
+# Generate (writes to ~/values-secret-<pattern>.yaml).
+# Also (re)generates the marked pinned default-deny policy block —
+# idempotent on an existing file (AIRGAP-PINNED-POLICY markers; an
+# older marker-less file gets the block inserted after the last
+# securityPolicyConfig flavour). Run BEFORE the first 'make
+# load-secrets' of a fresh cluster: trustee (v1.2.1) mounts secret
+# resources at KBS start and does not roll on Secret changes, so a
+# missing pinned key fails every CoCo pod closed. Disconnected
+# installs: export MIRROR_REGISTRY first so the block also carries
+# mirror-rewritten allow keys (see scripts/gen-pinned-policy.py).
 make gen-secrets
 
 # Uncomment airgap blocks (registry CA, bootstrap secrets)
