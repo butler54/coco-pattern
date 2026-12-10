@@ -36,3 +36,43 @@ jobs:
         run: |
           bash tests/test-airgap-trusted-ca.sh
           bash tests/test-airgap-mirror-verify.sh
+
+  pinned_policy_tests:
+    name: pinned-policy tests (generator unit tests + render gate, ${{ matrix.cluster-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cluster-version: ['4.22', '5.0']
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: '3.14.0'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install test dependencies
+        run: pip install pytest pyyaml
+
+      - name: bash -n (syntax)
+        run: bash -n scripts/verify/pinned-policy-gate.sh
+
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck scripts/verify/pinned-policy-gate.sh
+
+      - name: Generator unit tests
+        run: python -m pytest tests/test_pinned_policy.py -v
+
+      - name: Render gate (connected + airgap workload renders)
+        run: ./scripts/verify/pinned-policy-gate.sh
+        env:
+          CLUSTER_VERSION: ${{ matrix.cluster-version }}
