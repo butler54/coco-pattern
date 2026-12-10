@@ -221,8 +221,9 @@ clusterGroup:
       name: trustee
       namespace: trustee-operator-system
       project: trustee
-      chart: trustee
-      chartVersion: 0.12.0
+      repoURL: https://github.com/butler54/trustee-chart
+      path: .
+      chartVersion: feat/pinned-image-policy
       annotations:
         argocd.argoproj.io/sync-wave: "20"
       extraValueFiles:
