@@ -197,16 +197,18 @@ Two sample applications are deployed on the cluster running confidential workloa
 
 Two expected-failure demonstrations complete the set (regular applications whose Deployments carry `argocd.argoproj.io/ignore-healthcheck: "true"`, so the deliberate failure does not degrade the Application's health):
 
-- **hello-failed** (baremetal topologies): attestation failure — the pod boots with initdata that is deliberately absent from the RVPS reference values, so the KBS refuses the session and the container never starts.
-- **hello-denied** (every workload topology): image-policy denial — valid initdata and a clean attestation, but the image is deliberately not in the pinned allow-list, so the in-guest pull fails with `Denied by policy`.
+- **hello-failed** (the baremetal single-cluster topology only): attestation failure — the pod boots with initdata that is deliberately absent from the RVPS reference values, so the KBS refuses the session and the container never starts.
+- **hello-denied** (every workload topology): image-policy denial — valid initdata and a clean attestation, but the image is deliberately not in the pinned allow-list, so the in-guest pull fails with `Denied by policy`. The denial is a property of the `pinned` flavour — under any other selectable flavour this is a normal (allowed) workload. On Azure topologies its one replica keeps a peer-pod VM alive for as long as CreateContainer retries.
 
 ### Image security policy
 
 By default the pattern enforces a strict `pinned` image security policy inside every confidential guest (guest VMs pull their images directly; each VM fetches the policy from KBS as `kbs:///default/security-policy/pinned`): **default-deny**, with an explicit allow-list of the workload images the pattern ships.
 
+- Every pull of content **not already in that VM's image cache** is evaluated by exact reference: no image bytes can enter a confidential VM unless the requested reference is on the allow-list. Policy fetch failures are fail-closed.
+- **Within a single pod VM**, content already admitted under an allow-listed reference may be reused by another container in the same VM under a different reference (e.g. a by-tag alias) without re-evaluation — the image cache in the shipped guest payload (image-rs, guest-components v0.20.0 as carried by kata-containers 3.31.0) is keyed by content, and its lookup precedes policy re-check. This is a limit of the reference-level guarantee, not of content admission: no uncached image can run, and the reuse is confined to the one pod VM that already admitted the content. It is not a cluster admission boundary; only workload-spec authors (and whoever can create pods on the CoCo runtime classes) can construct such a pod. Tracked upstream: [confidential-containers/guest-components#1972](https://github.com/confidential-containers/guest-components/issues/1972).
 - The allow-list is **generated** from `charts/coco-supported/*/values.yaml` (`image`/`initImage`) by `scripts/gen-secrets.sh`; every key is a digest-pinned reference, byte-identical to what the pods render (the guest-side engine, image-rs, matches whole references exactly — a key that differs by a tag never matches).
 - Adding a workload: pin its image (digest, no tag) in its chart values, re-run `make gen-secrets`, then `make load-secrets`; the vault → ESO → KBS chain delivers the updated policy to newly created pods.
-- Disconnected installs: export `MIRROR_REGISTRY` before `make gen-secrets` so the block also carries mirror-rewritten keys (`$MIRROR_REGISTRY/<repo>@sha256:<digest>`); connected installs skip them automatically.
+- Disconnected installs: the mirror-rewritten keys derive from `global.mirrorRegistry` in the working-copy `values-global.yaml` — the same value the workload charts render — when `global.airgap` is true (export `MIRROR_REGISTRY` only to match it; the generator refuses a mismatch).
 - A guest VM fetches the policy once, at its first image pull — a policy change affects newly created pods only (roll the workloads to converge).
 - Development escape hatch: `global.coco.securityPolicyFlavour` in `values-global.yaml` selects any delivered flavour (`pinned`, `insecure`, `reject`, `signed`, `redhat-secure-*`). See `docs/CONTAINER-SIGNING-BLOCKER.md` for why signature verification is not the default.
 
