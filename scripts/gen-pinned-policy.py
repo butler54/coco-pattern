@@ -97,7 +97,7 @@ def collect_images(charts_dir: Path) -> list[tuple[str, str]]:
             if not isinstance(ref, str) or not ref:
                 continue
             if chart in EXCLUDED_CHARTS or ref in EXCLUDED_REFS:
-                print(f"gen-pinned-policy: excluding {chart} {field} ({ref})")
+                print(f"excluding {chart} {field}: {ref}", file=sys.stderr)
                 continue
             images.append((chart, ref))
     return images
@@ -220,8 +220,7 @@ def _insertion_index(lines: list[str]) -> int:
             entry = i
             break
     if entry is None:
-        fail("no securityPolicyConfig entry and no AIRGAP-PINNED-POLICY "
-             "markers — regenerate the values-secret file from the template")
+        fail("no securityPolicyConfig entry and no pinned markers found")
     for i in range(entry + 1, len(lines)):
         if lines[i].startswith("    - name: "):
             anchor = i
@@ -266,8 +265,7 @@ def main() -> None:
     refs = []
     for chart, ref in images:
         if not DIGEST_ONLY.match(ref):
-            fail(f"{chart}: {ref} is not digest-only — pin it (digest, no "
-                 "tag) in its values.yaml, or exclude it explicitly")
+            fail(f"{chart}: {ref} is not digest-only — pin it or exclude it")
         refs.append(ref)
 
     policy = build_policy(refs, mirror or None)
@@ -277,12 +275,11 @@ def main() -> None:
 
     if args.splice:
         if not args.splice.is_file():
-            fail(f"{args.splice} not found (gen-secrets copies the template "
-                 "before splicing)")
+            fail(f"{args.splice} not found — gen-secrets copies the template first")
         splice(args.splice, text)
         mirror_note = f" (+{keys} mirror keys)" if mirror else ""
         print(f"pinned policy: {keys} allow keys{mirror_note} "
-              f"spliced into {args.splice}")
+              f"in {args.splice}")
     else:
         print(text)
 
