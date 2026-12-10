@@ -37,7 +37,9 @@
 # Usage: make refresh-pinned-policy
 #   (or scripts/refresh-pinned-policy.sh directly; OC=/path/to/oc,
 #   TRUSTEE_NAMESPACE and KBS_SELECTOR override the defaults — mostly
-#   for the mocked-oc unit test)
+#   for the mocked-oc unit test. KBS_SELECTOR defaults to app=kbs, the
+#   label trustee-operator v1.2.1 puts on the KBS pods — note the pods
+#   are NAMED trustee-deployment-*, which is not their label)
 #
 # Requires: oc (logged in), python3 with PyYAML. Files resolve relative
 # to this script, so any CWD works (the runbook's repo-root assumption
@@ -47,7 +49,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OC="${OC:-oc}"
 TRUSTEE_NAMESPACE="${TRUSTEE_NAMESPACE:-trustee-operator-system}"
-KBS_SELECTOR="${KBS_SELECTOR:-app=trustee-deployment}"
+# trustee-operator v1.2.1 labels the KBS pods app=kbs (their NAMES are
+# trustee-deployment-*; the label is not the name — verified live)
+KBS_SELECTOR="${KBS_SELECTOR:-app=kbs}"
 POLICY_SECRET="${POLICY_SECRET:-security-policy}"
 # served path inside the KBS pod: the secret-converter flattens each
 # `<secret>/<key>` resource into one file, encoding "/" as "\x2F"
@@ -141,6 +145,9 @@ fi
 KBS_POD="$(kbs_running_pod)"
 if [[ -z "$KBS_POD" ]]; then
     stage_fail B "no Running KBS pod found with label '${KBS_SELECTOR}'"
+    echo "  check the labels the KBS pods actually carry (oc get pods" \
+        "-n ${TRUSTEE_NAMESPACE} --show-labels) and re-run with the" \
+        "matching selector: KBS_SELECTOR=<label> make refresh-pinned-policy" >&2
     exit 1
 fi
 if kbs_served_policy "$KBS_POD" >"${WORK}/served.json" \

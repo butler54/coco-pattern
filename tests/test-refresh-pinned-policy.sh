@@ -2,7 +2,7 @@
 # Mocked-oc unit test for scripts/refresh-pinned-policy.sh (Day-2
 # verify-and-serve-refresh of the pinned image policy).
 #
-# SCOPE — the stage logic, four runs against a mock oc (argv parsed
+# SCOPE — the stage logic, six runs against a mock oc (argv parsed
 # loosely; the real oc is never touched):
 #   A. everything converged: Secret key == local generation, KBS serves
 #      the Secret's bytes → PASS(stage A) + PASS(stage B), exit 0,
@@ -15,6 +15,12 @@
 #      pod delete
 #   D. stale serving that SURVIVES the restart (converter/importer
 #      fault) → FAIL(stage B, after restart), exit 1
+#   E. DEFAULT selector: no KBS_SELECTOR override — the v1.2.1 label
+#      app=kbs must be what the oc invocation carries (the phase-5b
+#      live regression: a stale default never matched a deployed KBS)
+#   F. DEFAULT selector, no pod matches → FAIL(stage B) with the
+#      tried selector and the KBS_SELECTOR override in the message,
+#      exit 1, NO pod delete
 #
 # Usage: bash tests/test-refresh-pinned-policy.sh
 set -u
@@ -69,6 +75,10 @@ case "$cmd" in
                 cat "${MOCK_DIR}/secret.b64"
                 exit 0;;
             *" pods "*)
+                printf '%s\n' "$*" >"${MOCK_DIR}/get-pods-args"
+                if [[ -f "${MOCK_DIR}/pods-none" ]]; then
+                    exit 0   # selector matched nothing: jsonpath prints nothing
+                fi
                 if [[ -f "${state}/rolled" ]]; then
                     echo "kbs-pod-after-restart"
                 else
@@ -99,7 +109,8 @@ MOCK_OC
 chmod +x "${WORK}/bin/oc"
 
 # extra env (as KEY=VAL array entries) per scenario; MOCK_SERVED selects
-# the pre-restart served fixture
+# the pre-restart served fixture; scenarios that must not override the
+# script's default selector simply omit KBS_SELECTOR from here
 declare -a REFRESH_EXTRA=()
 show() { # indent a scenario's captured output for failure reports
     local line
@@ -109,13 +120,13 @@ show() { # indent a scenario's captured output for failure reports
 run_refresh() { # runs the refresh script against the mock oc
     rm -f "${WORK}/state/rolled"
     env OC="${WORK}/bin/oc" MOCK_DIR="${WORK}" \
-        TRUSTEE_NAMESPACE=mock-namespace KBS_SELECTOR=app=mock-kbs \
+        TRUSTEE_NAMESPACE=mock-namespace \
         "${REFRESH_EXTRA[@]}" bash "${SCRIPT}"
 }
 
 # ── A. converged: PASS PASS, no restart ──────────────────────────────
 rm -f "${WORK}/secret-missing" "${WORK}/served-stays-stale"
-REFRESH_EXTRA=(MOCK_SERVED=fresh)
+REFRESH_EXTRA=(KBS_SELECTOR=app=mock-kbs MOCK_SERVED=fresh)
 out="$(run_refresh 2>&1)"; rc=$?
 REFRESH_EXTRA=()
 if [[ $rc -eq 0 ]] \
@@ -130,7 +141,9 @@ fi
 
 # ── B. stale serving: pod delete + re-verify PASS ────────────────────
 rm -f "${WORK}/state/rolled"
+REFRESH_EXTRA=(KBS_SELECTOR=app=mock-kbs)
 out="$(run_refresh 2>&1)"; rc=$?
+REFRESH_EXTRA=()
 if [[ $rc -eq 0 ]] \
     && grep -q 'PASS(A)' <<<"$out" \
     && grep -q 'STALE(B)' <<<"$out" \
@@ -146,7 +159,9 @@ fi
 # ── C. missing Secret key: stage A fails with remediation, no restart ─
 rm -f "${WORK}/state/rolled"
 touch "${WORK}/secret-missing"
+REFRESH_EXTRA=(KBS_SELECTOR=app=mock-kbs)
 out="$(run_refresh 2>&1)"; rc=$?
+REFRESH_EXTRA=()
 if [[ $rc -ne 0 ]] \
     && grep -q 'FAIL(A)' <<<"$out" \
     && grep -q 'make load-secrets' <<<"$out" \
@@ -161,7 +176,9 @@ rm -f "${WORK}/secret-missing"
 # ── D. stale serving surviving the restart: FAIL after re-verify ─────
 rm -f "${WORK}/state/rolled"
 touch "${WORK}/served-stays-stale"
+REFRESH_EXTRA=(KBS_SELECTOR=app=mock-kbs)
 out="$(run_refresh 2>&1)"; rc=$?
+REFRESH_EXTRA=()
 if [[ $rc -ne 0 ]] \
     && grep -q 'FAIL(B)' <<<"$out" \
     && grep -q 'still does not serve' <<<"$out" \
@@ -172,6 +189,42 @@ else
     show "$out"
 fi
 rm -f "${WORK}/served-stays-stale"
+
+# ── E. DEFAULT selector: the oc invocation must carry -l app=kbs ─────
+# (phase-5b regression: the default once was app=trustee-deployment,
+#  which matches no deployed trustee-operator v1.2.1 KBS pod; this is
+#  the check that can never let a wrong default ship again)
+rm -f "${WORK}/state/rolled" "${WORK}/get-pods-args" "${WORK}/pods-none"
+REFRESH_EXTRA=(MOCK_SERVED=fresh)
+out="$(run_refresh 2>&1)"; rc=$?
+REFRESH_EXTRA=()
+if [[ $rc -eq 0 ]] \
+    && [[ $(grep -c '^PASS(' <<<"$out") -eq 2 ]] \
+    && grep -q -- '-l app=kbs' "${WORK}/get-pods-args" 2>/dev/null \
+    && ! grep -q 'mock-kbs' "${WORK}/get-pods-args" 2>/dev/null \
+    && [[ ! -f "${WORK}/state/rolled" ]]; then
+    ok "E. default selector: oc invoked with '-l app=kbs' (v1.2.1 label)"
+else
+    bad "E. default-selector run failed (rc=${rc})"
+    show "$out"
+    [[ -f "${WORK}/get-pods-args" ]] && show "$(cat "${WORK}/get-pods-args")"
+fi
+
+# ── F. DEFAULT selector, no pod matches: FAIL(B) naming the selector ─
+rm -f "${WORK}/state/rolled" "${WORK}/get-pods-args"
+touch "${WORK}/pods-none"
+out="$(run_refresh 2>&1)"; rc=$?
+if [[ $rc -ne 0 ]] \
+    && grep -q "FAIL(B).*label 'app=kbs'" <<<"$out" \
+    && grep -q 'KBS_SELECTOR=' <<<"$out" \
+    && grep -q -- '--show-labels' <<<"$out" \
+    && [[ ! -f "${WORK}/state/rolled" ]]; then
+    ok "F. no pod matched: FAIL(B) names the tried selector + override hint"
+else
+    bad "F. no-pod-match run failed (rc=${rc})"
+    show "$out"
+fi
+rm -f "${WORK}/pods-none"
 
 echo ""
 if [[ $FAIL -eq 0 ]]; then
