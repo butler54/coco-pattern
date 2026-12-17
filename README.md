@@ -182,6 +182,15 @@ For GPU-enabled deployments (`intel-tdx-gpu` or `amd-snp-gpu` profiles):
 - Approve the GPU Operator install plan when it appears (uses `installPlanApproval: Manual`)
 - A sample CUDA workload (`gpu-workload`) is deployed for CC GPU verification
 
+## Known non-fatal log noise
+
+Two messages appear in the logs of the imperative job init containers on every run. Both come from the upstream [clustergroup chart](https://github.com/validatedpatterns/clustergroup-chart)'s imperative plumbing, both are cosmetic — the init containers' exit status comes from a later `chmod`, which succeeds, so jobs complete normally — and both are tracked upstream:
+
+- `cat: /var/run/trusted-hub/hub-kube-root-ca.crt: No such file or directory` (init container `fetch-ca`) — the container unconditionally concatenates the hub CA path even when no ACM hub is configured (single-cluster topologies); the CA bundle is still built from the remaining sources ([validatedpatterns/clustergroup-chart#152](https://github.com/validatedpatterns/clustergroup-chart/issues/152)).
+- `mkdir: cannot create directory '/git/home': File exists` (init container `git-init`) — `mkdir` without `-p` on a retry ([validatedpatterns/clustergroup-chart#153](https://github.com/validatedpatterns/clustergroup-chart/issues/153)).
+
+Neither requires action; do not treat them as deployment failures when triaging job logs.
+
 ## Sample applications
 
 Two sample applications are deployed on the cluster running confidential workloads (the single cluster in `azure` mode, or the spoke in multi-cluster mode):

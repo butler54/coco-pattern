@@ -36,7 +36,7 @@
 
     - name: Fail if certificate not found
       ansible.builtin.fail:
-        msg: "KBS TLS certificate not found in secret 'kbs-tls-self-signed' in namespace 'imperative'"
+        msg: "KBS TLS certificate not found in secret 'kbs-tls-self-signed' in namespace 'imperative'. On a cold start this is expected: cert-manager has not issued the certificate yet. The job retries on its next scheduled run (default every 10 minutes) and succeeds once the certificate is issued."
       when: kbs_secret_result.resources | length == 0
 
     - name: Read registry CA cert from Kubernetes
