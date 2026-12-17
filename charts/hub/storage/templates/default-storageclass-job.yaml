@@ -52,7 +52,10 @@ metadata:
     argocd.argoproj.io/sync-wave: "5"
 spec:
   backoffLimit: 3
-  activeDeadlineSeconds: 120
+  # Cold-start allowance: on a fresh node the ose-cli image pull can exceed
+  # 120s, killing the job (DeadlineExceeded) before the command ever runs.
+  # One successful pull is cached by the node; later syncs finish in seconds.
+  activeDeadlineSeconds: 600
   template:
     spec:
       serviceAccountName: storageclass-default-patcher
