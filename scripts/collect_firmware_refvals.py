@@ -182,8 +182,8 @@ def cross_check_cluster_version(ocp_versions):
             raise CollectionError(
                 f"Requested OCP version {requested} does not match the live "
                 f"cluster version {observed}. Reference values are "
-                "version-specific; pass --ocp-version {observed} or repoint "
-                "at the intended cluster."
+                f"version-specific; export OCP_VERSION={observed} or pass "
+                f"--ocp-version {observed}, or repoint at the intended cluster."
             )
     console.print(f"OCP version cross-check: requested == live cluster ({observed})")
 
@@ -318,7 +318,10 @@ def resolve_ocp_versions(args):
                     return [version], "live cluster"
 
     raise CollectionError(
-        "Could not auto-detect OCP version. Specify with --ocp-version"
+        "Could not auto-detect OCP version (no reachable cluster). Export "
+        "the OCP_VERSION environment variable (e.g. OCP_VERSION=4.22.8 "
+        "make collect-firmware-refvals), or pass --ocp-version when "
+        "invoking the script directly."
     )
 
 
