@@ -48,10 +48,9 @@ check_cluster_access() {
   if [ -z "${KUBECONFIG:-}" ]; then
     echo "ERROR: KUBECONFIG not set — live checks require a cluster."
     echo ""
-    echo "To run these checks on the APAC lab cluster:"
-    echo "  ssh chbutler@user-jump.int.apac-tech-lab.net"
-    echo "  export KUBECONFIG=~/node-02-airgap-output/42124_rebuild_20260723_1038/auth/kubeconfig"
-    echo "  cd ~/coco-pattern"
+    echo "To run these checks against any cluster with the pattern deployed:"
+    echo "  export KUBECONFIG=<path-to-your-cluster-kubeconfig>"
+    echo "  cd <your-coco-pattern-checkout>"
     echo "  bash scripts/verify/23-live.sh"
     echo ""
     echo "To verify syntax offline, run: $0 --dry"
