@@ -241,9 +241,11 @@ clusterGroup:
         # Bare metal mode — uses firmware reference values (not peer-pod PCR measurements)
         - name: kbs.baremetal.enabled
           value: "true"
-        # Inject mirror-registry CA into KBS trust store (required for airgap image pulls)
+        # Inject mirror-registry CA into KBS trust store (airgap only —
+        # connected pulls use public CAs; a hard-coded true leaves the
+        # vault-backed registry-ca-eso Degraded on fresh connected deploys)
         - name: kbs.registryCa.enabled
-          value: "true"
+          value: "{{ if $.Values.global.airgap }}true{{ else }}false{{ end }}"
         # TDX DCAP collateral — connected: Intel PCS (public, no API key).
         # Airgap: the offline file backend (make collect-dcap-collateral).
         # The chart tpl-renders override values — global.airgap selects.
