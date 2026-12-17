@@ -221,8 +221,9 @@ clusterGroup:
       name: trustee
       namespace: trustee-operator-system
       project: trustee
-      chart: trustee
-      chartVersion: 0.12.0
+      repoURL: http://user-jump.int.apac-tech-lab.net:8080/trustee-chart.git
+      path: .
+      chartVersion: dev/integration-20261217
       annotations:
         argocd.argoproj.io/sync-wave: "20"
       extraValueFiles:
