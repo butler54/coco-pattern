@@ -57,7 +57,7 @@ clusterGroup:
       namespace: openshift-sandboxed-containers-operator
       channel: stable
       installPlanApproval: Manual
-      csv: sandboxed-containers-operator.v1.13.1
+      csv: sandboxed-containers-operator.v1.14.0
       annotations:
         argocd.argoproj.io/sync-wave: "10"
     trustee:
@@ -65,7 +65,7 @@ clusterGroup:
       namespace: trustee-operator-system
       channel: stable
       installPlanApproval: Manual
-      csv: trustee-operator.v1.2.1
+      csv: trustee-operator.v1.3.0
       annotations:
         argocd.argoproj.io/sync-wave: "10"
     cert-manager:
